@@ -1,0 +1,45 @@
+/* The Strength test over RS Workshop: RS colours; the whole screen on a phone, a wide sheet on a desktop. */
+.rss-panel { position: fixed; z-index: 12; inset: 12px; display: flex; flex-direction: column; background: #fcfaf5; color: #291f18;
+  border-radius: 16px; box-shadow: 0 24px 70px rgba(30, 20, 5, .4); font: 14px/1.4 "Hanken Grotesk", system-ui, sans-serif; overflow: hidden; }
+.rss-panel header { display: flex; align-items: baseline; gap: 10px; padding: 10px 12px 8px 16px; border-bottom: 1px solid rgba(60, 40, 10, .1); }
+.rss-panel header b { font: italic 500 20px/1 "Newsreader", Georgia, serif; }
+.rss-panel header small { flex: 1; color: #7b736b; }
+.rss-x { border: 0; background: none; font-size: 26px; line-height: 1; cursor: pointer; color: #7b736b; padding: 0 6px; }
+.rss-body { flex: 1; display: flex; min-height: 0; }
+.rss-view { flex: 1; position: relative; min-width: 0; background: #f4efe5; }
+.rss-view .preview3d { position: absolute; inset: 0; }
+.rss-view canvas { width: 100% !important; height: 100% !important; display: block; touch-action: none; }
+.rss-tip { position: absolute; left: 10px; top: 10px; right: 10px; pointer-events: none; font-size: 13px; color: #5a4e44;
+  background: rgba(252, 250, 245, .85); border-radius: 10px; padding: 6px 10px; width: fit-content; }
+.rss-side { width: 330px; overflow: auto; padding: 12px 14px 16px; border-left: 1px solid rgba(60, 40, 10, .1); }
+.rss-steps { display: flex; gap: 6px; }
+.rss-steps button { flex: 1; border: 1px solid rgba(60, 40, 10, .18); background: #fff; border-radius: 12px; padding: 10px 8px; font: 600 14px/1.1 inherit; cursor: pointer; color: #291f18; }
+.rss-steps button.on { background: #291f18; color: #fffaf0; border-color: transparent; }
+.rss-steps span { display: inline-block; min-width: 1em; margin-left: 4px; color: #e9b662; }
+.rss-l { margin: 12px 0 6px; font-weight: 600; }
+.rss-l small { font-weight: 400; color: #7b736b; }
+.rss-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0; }
+.rss-chips button { border: 1px solid rgba(60, 40, 10, .16); background: #fff; color: #291f18; border-radius: 999px; padding: 7px 11px; font: 600 12.5px/1 inherit; cursor: pointer; }
+.rss-chips button.on { background: #8d5702; color: #fffaf0; border-color: transparent; }
+.rss-side input[type=range] { width: 100%; accent-color: #8d5702; }
+.rss-side select { width: 100%; padding: 8px; border-radius: 10px; border: 1px solid rgba(60, 40, 10, .2); background: #fff; font: inherit; }
+.rss-go { width: 100%; margin-top: 12px; border: 0; border-radius: 999px; padding: 12px; font: 700 15px/1 inherit; background: #8d5702; color: #fffaf0; cursor: pointer; }
+.rss-go:disabled { opacity: .45; cursor: default; }
+.rss-hint { color: #7b736b; font-size: 12.5px; margin: 8px 0 0; }
+.rss-busy { color: #8d5702; font-weight: 600; }
+.rss-err, .rss-warn { color: #a3361f; font-size: 13px; }
+.rss-result { margin-top: 12px; padding: 10px 12px; border-radius: 12px; }
+.rss-result.ok { background: #e7f4e8; } .rss-result.bad { background: #fbe6e2; }
+.rss-words { font: 500 16px/1.35 "Newsreader", Georgia, serif; margin: 0 0 6px; }
+.rss-compare { background: rgba(255, 255, 255, .7); border-radius: 10px; padding: 6px 8px; }
+.rss-legend { display: flex; align-items: center; gap: 8px; font-size: 12px; color: #7b736b; margin: 6px 0; }
+.rss-legend i { flex: 1; height: 10px; border-radius: 6px; background: linear-gradient(90deg, hsl(223, 85%, 50%), hsl(120, 85%, 45%), hsl(60, 85%, 50%), hsl(0, 85%, 50%)); }
+.rss-violet { width: 100%; margin-top: 6px; border: 0; border-radius: 999px; padding: 11px; font: 700 14px/1 inherit; color: #fff; cursor: pointer;
+  background: linear-gradient(135deg, #8a6bf0, #3b2a8f); box-shadow: 0 6px 16px rgba(59, 42, 143, .3); }
+.rss-again { width: 100%; margin-top: 6px; border: 1px solid rgba(60, 40, 10, .2); background: #fff; border-radius: 999px; padding: 9px; font: 600 13px/1 inherit; cursor: pointer; color: #291f18; }
+@media (max-width: 720px) {
+  .rss-panel { inset: 0; border-radius: 0; }
+  .rss-body { flex-direction: column; }
+  .rss-view { flex: 0 0 46vh; }
+  .rss-side { width: auto; border-left: 0; border-top: 1px solid rgba(60, 40, 10, .1); }
+}
