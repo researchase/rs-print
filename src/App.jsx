@@ -139,7 +139,7 @@ export default function App() {
       const bundle = /prusa/i.test(printer.base) ? "PrusaResearchSLA" : "AnycubicSLA";
       const r = resins.find((x) => x.bundle === bundle && /grey|gray/i.test(x.name)) || resins.find((x) => x.bundle === bundle && /standard/i.test(x.name))
         || resins.find((x) => x.bundle === bundle);
-      if (r) setSettings((cur) => ({ ...cur, exposure_time: r.exposure_time, initial_exposure_time: r.initial_exposure_time, layer_height: r.layerHeight || 0.05 }));
+      if (r) setSettings((cur) => ({ ...cur, sla_material_settings_id: r.name, exposure_time: r.exposure_time, initial_exposure_time: r.initial_exposure_time, layer_height: r.layerHeight || 0.05 }));
     }
     setOptions(null); setHollowed(null);
     return () => { live = false; };
