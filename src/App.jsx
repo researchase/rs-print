@@ -385,7 +385,7 @@ export default function App() {
           <section className="panel">
             <h2>1 · Your part</h2>
             {part ? <p className="partname">{part.name} {part.fromWorkshop && <small>from RS Workshop</small>}</p>
-                  : <p>Open an STL file, or press <b>Print</b> in RS Workshop to bring your design here.</p>}
+                  : <p>Open an STL file, or in RS Workshop choose <b>MAKE › 3D print</b> to bring your design here.</p>}
             <button onClick={() => fileInput.current.click()}>{part ? "Open another file" : "Open an STL file"}</button>
 
             <h2>2 · Your printer</h2>
@@ -450,7 +450,7 @@ export default function App() {
           <section className="panel">
             <h2>Will it hold?</h2>
             {!part && <>
-              <p>Open a part to test: press <b>🧪 Test</b> in RS Workshop, or open an STL file.</p>
+              <p>Open a part to test: in RS Workshop choose <b>MAKE › Strength test</b>, or open an STL file here.</p>
               <button className="gold" onClick={() => fileInput.current && fileInput.current.click()}>Open an STL…</button>
             </>}
             {part && <>

@@ -6,6 +6,7 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import TestView, { adjacency, regionFrom } from "../TestView.jsx";
 import { MATERIALS } from "../lib/fea.js";
+import { toStl } from "../lib/mesh.js";
 
 let worker = null, seq = 0;
 const waiting = new Map();
@@ -61,7 +62,7 @@ const DIRS = [
 ];
 const unitFor = (dir, faceN) => (dir === "into" ? faceN.map((v) => -v) : (DIRS.find((d) => d.id === dir) || DIRS[1]).v);
 
-export default function StrengthPanel({ getMesh, onAskViolet, onClose, retestToken }) {
+export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, retestToken, reloadToken, lighterToken }) {
   const [part, setPart] = useState(null);           // {name, positions}
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState("");
@@ -77,6 +78,12 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, retestTok
   const [rel, setRel] = useState(false);
   const material = MATERIALS.find((m) => m.id === matId) || MATERIALS[0];
   const last = useRef(null);                          // the last test: material, weight, faces (by tap point)
+  const resultRef = useRef(null), lighterRef = useRef(null);
+  // "Make it lighter" (topo.js): previews while carving, then a few outcomes to choose from
+  const [carving, setCarving] = useState(null);      // {f, positions, outcome}
+  const [outcomes, setOutcomes] = useState(null);    // [outcome…]
+  const [shown, setShown] = useState(-1);            // which outcome is on screen (-1 = the student's design)
+  const [xray, setXray] = useState(false);
 
   const load = async () => {
     setErr(""); setBusy("Reading your design…");
@@ -132,6 +139,48 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, retestTok
     if (r) setBefore(prev.summary);
   };
   useEffect(() => { if (retestToken) retest(); }, [retestToken]);
+  // reopened after the design changed: read it again, find the same faces on it, clear the old answer
+  const reload = async () => {
+    setResult(null); setBefore(null); setOutcomes(null); setShown(-1); setCarving(null);
+    const m = await load();
+    if (!m) return;
+    if (!holds.length && !pushes.length) return;
+    const P = m.positions, nb = adjacency(P);
+    let total = 0; for (let t = 0; t < P.length / 9; t++) total += triArea(P, t);
+    setHolds((hs) => hs.map((h) => { const r = findFace(P, nb, total, h); return r ? { ...h, triangles: r } : null; }).filter(Boolean));
+    setPushes((ps) => ps.map((q) => { const r = findFace(P, nb, total, q); return r ? { ...q, triangles: r } : null; }).filter(Boolean));
+  };
+  useEffect(() => { if (reloadToken) reload(); }, [reloadToken]);
+  useEffect(() => { if (lighterToken && lighterRef.current) lighterRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" }); }, [lighterToken, result]);
+  // on a phone the answer appears below the button: bring it into view
+  useEffect(() => { if (result && resultRef.current && window.innerWidth < 720) resultRef.current.scrollIntoView({ behavior: "smooth", block: "start" }); }, [result]);
+
+  const lighter = async () => {
+    if (!part || !holds.length || !pushes.length) return;
+    setOutcomes(null); setShown(-1); setErr("");
+    setCarving({ f: 0, positions: null });
+    try {
+      const out = await job("optimize", part.positions, {
+        material, fixed: holds.map((h) => h.triangles), loads: pushesNow.map((p) => ({ triangles: p.triangles, force: p.force })),
+        fractions: [0.3, 0.45, 0.6], refine: true, fillClosedVoids: /resin/i.test(material.id),
+      }, (f, preview) => setCarving((c) => ({ f, positions: preview && preview.positions ? preview.positions : c && c.positions, outcome: preview && preview.outcome })));
+      const list = (Array.isArray(out) ? out : [out]).filter((o) => o && o.positions && o.positions.length);
+      setOutcomes(list);
+      setShown(list.length ? list.length - 1 : -1);
+      if (!list.length) setErr("It couldn't find a lighter shape for this part. Check that it is held still and pushed.");
+    } catch (e) { setErr("Couldn't make it lighter: " + e.message); }
+    finally { setCarving(null); }
+  };
+  const sendToPrint = (o) => {
+    const blob = new Blob([toStl(o.positions, part.name + " (lighter)")], { type: "model/stl" });
+    if (onPrint) onPrint(blob, part.name + " (lighter)");
+  };
+  const download = (o) => {
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([toStl(o.positions, part.name + " (lighter)")], { type: "model/stl" }));
+    a.download = (part.name || "part").replace(/[^\w -]+/g, "") + " - lighter " + Math.round((o.keepFraction || 0) * 100) + "%.stl";
+    a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
+  };
 
   const askViolet = () => {
     if (!result || !part) return;
@@ -153,9 +202,18 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, retestTok
       </header>
       <div className="rss-body">
         <div className="rss-view">
-          {part && <TestView positions={part.positions} fixed={holds.map((h) => h.triangles)} loads={pushesNow} mode={step === "hold" ? "fix" : "load"}
-            onPick={onPick} result={result} bend={bend} yieldMPa={material.yieldMPa} relative={rel} />}
-          <div className="rss-tip">{step === "hold" ? "Tap the faces that are screwed or clamped — they turn green" : "Tap the face that is pushed — it turns orange, with an arrow"}</div>
+          {part && (carving && carving.positions
+            ? <TestView positions={carving.positions} frameKey={part.positions} mode={null} />
+            : outcomes && shown >= 0 && outcomes[shown]
+              ? <TestView positions={outcomes[shown].positions} frameKey={part.positions} fixed={outcomes[shown].fixed || []}
+                  loads={(outcomes[shown].loads || []).map((l, i) => ({ ...l, at: (pushesNow[i] || {}).at }))} mode={null}
+                  result={outcomes[shown].check} bend={bend} yieldMPa={material.yieldMPa} relative={rel} xray={xray} />
+              : <TestView positions={part.positions} fixed={holds.map((h) => h.triangles)} loads={pushesNow} mode={step === "hold" ? "fix" : "load"}
+                  onPick={onPick} result={result} bend={bend} yieldMPa={material.yieldMPa} relative={rel} xray={xray && !!outcomes} />)}
+          <div className="rss-tip">{carving ? `Carving away plastic that carries no load… ${Math.round((carving.f || 0) * 100)}%`
+            : outcomes && shown >= 0 ? `Lighter shape: keeps ${Math.round((outcomes[shown].keptFraction || outcomes[shown].keepFraction || 0) * 100)} % of the plastic. Colours show its stress.`
+            : result ? "Colours show the stress: blue is relaxed, red is near breaking. Tap faces to change the test."
+            : step === "hold" ? "Tap the faces that are screwed or clamped — they turn green" : "Tap the face that is pushed — it turns orange, with an arrow"}</div>
         </div>
         <div className="rss-side">
           <div className="rss-steps">
@@ -175,7 +233,7 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, retestTok
           {!holds.length && <p className="rss-hint">First tap where it is held (step 1), then where it is pushed (step 2).</p>}
           {busy && <p className="rss-busy">{busy}</p>}
           {err && <p className="rss-err">{err}</p>}
-          {result && <div className={"rss-result " + (result.summary && result.summary.holds ? "ok" : "bad")}>
+          {result && <div ref={resultRef} className={"rss-result " + (result.summary && result.summary.holds ? "ok" : "bad")}>
             <p className="rss-words">{result.summary && result.summary.words}</p>
             {before && <p className="rss-compare">Before: safety factor <b>{(before.sf || 0).toFixed(1)}</b>, bent <b>{(before.bend || 0).toFixed(2)} mm</b> → now <b>{sf.toFixed(1)}</b>, <b>{(result.maxDisplacement || 0).toFixed(2)} mm</b>
               {sf > (before.sf || 0) * 1.05 ? " — stronger." : sf < (before.sf || 0) * 0.95 ? " — weaker." : " — about the same."}</p>}
@@ -190,6 +248,38 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, retestTok
             <button className="rss-violet" onClick={askViolet}>✨ Ask Violet to make it stronger</button>
             <button className="rss-again" onClick={retest}>↻ Test again (after a change)</button>
             <p className="rss-hint">Treats the part as solid plastic; a slicer's usual 15–20 % infill is weaker.</p>
+          </div>}
+          {holds.length > 0 && pushes.length > 0 && <div ref={lighterRef} className="rss-lighter">
+            <p className="rss-l">✂ Make it lighter</p>
+            <p className="rss-hint" style={{ marginTop: 0 }}>Carves away plastic that carries no load, keeping where it is held and pushed. You get three shapes to choose from (keep 30 %, 45 %, 60 % of the plastic). About a minute; longer on a phone.</p>
+            <button className="rss-go" disabled={!!carving || !!busy} onClick={lighter}>{carving ? `Carving… ${Math.round((carving.f || 0) * 100)}%` : outcomes ? "Find lighter shapes again" : "Find lighter shapes"}</button>
+            {outcomes && outcomes.length > 0 && <>
+              <div className="rss-outs">
+                <button className={"rss-out" + (shown === -1 ? " on" : "")} onClick={() => setShown(-1)}>
+                  <b>Your design</b><span>{result && result.stats && result.stats.massG ? Math.round(result.stats.massG) + " g" : outcomes[0].originalMassG ? Math.round(outcomes[0].originalMassG * 10) / 10 + " g" : ""}</span>
+                  <span>safety {((outcomes[0].originalCheck && (outcomes[0].originalCheck.limitSafetyFactor ?? outcomes[0].originalCheck.safetyFactor)) || 0).toFixed(1)}</span>
+                </button>
+                {outcomes.map((o, i) => {
+                  const sfo = o.check ? (o.check.limitSafetyFactor ?? o.check.safetyFactor ?? 0) : 0;
+                  return <button key={i} className={"rss-out" + (shown === i ? " on" : "")} onClick={() => setShown(i)}>
+                    <b>Keep {Math.round((o.keepFraction || 0) * 100)} %</b><span>{Math.round((o.massG || 0) * 10) / 10} g</span>
+                    <span className={sfo >= 1.5 ? "ok" : "bad"}>safety {sfo.toFixed(1)}</span>
+                    <span>bends {((o.check && o.check.maxDisplacement) || 0).toFixed(2)} mm</span>
+                  </button>;
+                })}
+              </div>
+              {shown >= 0 && outcomes[shown] && <>
+                <p className="rss-words">{outcomes[shown].words}</p>
+                {(outcomes[shown].warnings || []).map((w, i) => <p key={i} className="rss-warn">{w}</p>)}
+                <p className="rss-hint">Much of the plastic comes out inside and on the sides you can't see: turn it, or look inside.</p>
+                <div className="rss-chips">
+                  <button className={xray ? "on" : ""} onClick={() => setXray(!xray)}>👁 See inside</button>
+                  <button onClick={() => sendToPrint(outcomes[shown])}>🖨 3D print this</button>
+                  <button onClick={() => download(outcomes[shown])}>⬇ Download STL</button>
+                </div>
+                <p className="rss-hint">It only removes plastic. If no shape is strong enough, make the part thicker, round its inside corner, or ask Violet.</p>
+              </>}
+            </>}
           </div>}
         </div>
       </div>

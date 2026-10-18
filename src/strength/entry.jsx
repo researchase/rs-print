@@ -17,11 +17,13 @@ export function mount(host, props) {
   const fromPage = props.getMesh;
   const getMesh = async () => { const m = await fromPage(); return m && m.bytes ? { name: m.name, positions: parseStl(m.bytes) } : m; };
   props = { ...props, getMesh };
-  let token = 0;
-  const render = () => root.render(<StrengthPanel {...props} retestToken={token} />);
+  let token = 0, reloadTok = 0, lighterTok = 0;
+  const render = () => root.render(<StrengthPanel {...props} retestToken={token} reloadToken={reloadTok} lighterToken={lighterTok} />);
   render();
   return {
     retest() { token++; render(); },
+    refresh() { reloadTok++; render(); },
+    lighter() { lighterTok++; render(); },
     unmount() { root.unmount(); },
   };
 }

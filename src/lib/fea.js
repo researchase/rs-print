@@ -48,7 +48,7 @@ export const MATERIALS = [
 ];
 
 const SUB = 8;              // rays per voxel side for the fill fraction
-const FILL_MIN = 0.1;       // voxels emptier than this are left out
+export const FILL_MIN = 0.1;   // voxels emptier than this are left out
 const TARGET_VOXELS = 50000, MAX_VOXELS = 150000, MAX_NODES_GRID = 12e6;
 
 const now = () => (typeof performance !== "undefined" ? performance.now() : Date.now());
@@ -181,20 +181,38 @@ const PN = (() => {
   return out;
 })();
 
+// The nonzeros of each Pn column b (27 of the 64 weights), in increasing a — same sums, same order, less looping.
+const PNZ = new WeakMap();
+function pnColumns(Pn) {
+  let z = PNZ.get(Pn);
+  if (!z) {
+    z = [];
+    for (let b = 0; b < 8; b++) { const as = [], ws = []; for (let a = 0; a < 8; a++) if (Pn[a * 8 + b]) { as.push(a); ws.push(Pn[a * 8 + b]); } z.push([as, ws]); }
+    PNZ.set(Pn, z);
+  }
+  return z;
+}
+
 /** acc += Pᵀ K P for a 24×24 K and P = Pn ⊗ I3. tmp: Float64Array(576). */
 function addGalerkin(acc, K, ko, Pn, tmp) {
+  const cols = pnColumns(Pn);
   // tmp = K P
-  for (let i = 0; i < 24; i++) for (let b = 0; b < 8; b++) for (let c = 0; c < 3; c++) {
-    let s = 0;
-    for (let a = 0; a < 8; a++) { const w = Pn[a * 8 + b]; if (w) s += K[ko + i * 24 + a * 3 + c] * w; }
-    tmp[i * 24 + b * 3 + c] = s;
+  for (let i = 0; i < 24; i++) for (let b = 0; b < 8; b++) {
+    const [as, ws] = cols[b], n = as.length;
+    for (let c = 0; c < 3; c++) {
+      let s = 0;
+      for (let t = 0; t < n; t++) s += K[ko + i * 24 + as[t] * 3 + c] * ws[t];
+      tmp[i * 24 + b * 3 + c] = s;
+    }
   }
-  for (let b = 0; b < 8; b++) for (let c = 0; c < 3; c++) {
-    const row = (b * 3 + c) * 24;
-    for (let a = 0; a < 8; a++) {
-      const w = Pn[a * 8 + b]; if (!w) continue;
-      const tr = (a * 3 + c) * 24;
-      for (let j = 0; j < 24; j++) acc[row + j] += w * tmp[tr + j];
+  for (let b = 0; b < 8; b++) {
+    const [as, ws] = cols[b], n = as.length;
+    for (let c = 0; c < 3; c++) {
+      const row = (b * 3 + c) * 24;
+      for (let t = 0; t < n; t++) {
+        const w = ws[t], tr = (as[t] * 3 + c) * 24;
+        for (let j = 0; j < 24; j++) acc[row + j] += w * tmp[tr + j];
+      }
     }
   }
 }
@@ -280,7 +298,7 @@ function fillFractions(pos, g, fallbackInside) {
   return { frac, badRays: bad };
 }
 
-function buildVoxels(pos, h) {
+export function buildVoxels(pos, h) {
   const bb = bounds(pos);
   const g = makeGrid(bb.min, bb.max, h, 1);
   const { inside, badRays } = voxelize(pos, g);
@@ -366,7 +384,67 @@ function applyStencil(L, x, y) {
   }
 }
 
-function applyOp(L, x, y) {
+/**
+ * Assembled level 0 for a stiffness that changes from solve to solve (shape optimisation): every node keeps its 27
+ * neighbours' 3×3 blocks (Float32), refilled from w·K̂ by assembleLevel0 — 243 multiply-adds per node per product
+ * instead of 576 per element. Call buildAssembled once (layout), assembleLevel0 after every change of L.w.
+ */
+export function buildAssembled(L, NX, NY) {
+  const nn = L.nn, lookup = new Int32Array(NX * NY * (L.cz + 1)).fill(-1);
+  for (let n = 0; n < nn; n++) lookup[L.nodeGrid[n]] = n;
+  const nbr = new Int32Array(nn * 27);
+  for (let n = 0; n < nn; n++) {
+    const gi = L.nodeGrid[n], i = gi % NX, j = ((gi / NX) | 0) % NY, k = (gi / (NX * NY)) | 0;
+    for (let dz = -1, d = 0; dz <= 1; dz++) for (let dy = -1; dy <= 1; dy++) for (let dx = -1; dx <= 1; dx++, d++) {
+      const ii = i + dx, jj = j + dy, kk = k + dz;
+      const m = ii < 0 || jj < 0 || kk < 0 || ii >= NX || jj >= NY || kk > L.cz ? -1 : lookup[ii + NX * (jj + NY * kk)];
+      nbr[n * 27 + d] = (m < 0 ? n : m) * 3;            // a missing neighbour points at the node itself, coefficient 0
+    }
+  }
+  const dIdx = new Int32Array(64);
+  for (let a = 0; a < 8; a++) for (let b = 0; b < 8; b++)
+    dIdx[a * 8 + b] = (((b & 1) - (a & 1)) + 1) + 3 * ((((b >> 1) & 1) - ((a >> 1) & 1)) + 1) + 9 * (((b >> 2) - (a >> 2)) + 1);
+  L.asm = { nbr, dIdx, coef: new Float32Array(nn * 243) };
+}
+
+export function assembleLevel0(L) {
+  const { coef, dIdx } = L.asm, K = L.K, w = L.w, conn = L.conn, skip = L.skip;
+  coef.fill(0);
+  for (let e = 0, ne = L.ne; e < ne; e++) {
+    const we = w[e], o = e * 8;
+    if (skip && skip[e]) continue;     // left out (empty): a node with nothing else around is then held at zero
+    for (let a = 0; a < 8; a++) {
+      const base = conn[o + a] * 243;
+      for (let b = 0; b < 8; b++) {
+        const q = base + dIdx[a * 8 + b] * 9;
+        for (let r = 0; r < 3; r++) {
+          const kr = (a * 3 + r) * 24 + b * 3, qr = q + r * 3;
+          coef[qr] += we * K[kr]; coef[qr + 1] += we * K[kr + 1]; coef[qr + 2] += we * K[kr + 2];
+        }
+      }
+    }
+  }
+}
+
+function applyAssembled(L, x, y) {
+  const { coef, nbr } = L.asm, nn = L.nn;
+  for (let n = 0; n < nn; n++) {
+    let y0 = 0, y1 = 0, y2 = 0;
+    for (let d = 0, o = n * 27, s = n * 243; d < 27; d++, s += 9) {
+      const m = nbr[o + d], u0 = x[m], u1 = x[m + 1], u2 = x[m + 2];
+      y0 += coef[s] * u0 + coef[s + 1] * u1 + coef[s + 2] * u2;
+      y1 += coef[s + 3] * u0 + coef[s + 4] * u1 + coef[s + 5] * u2;
+      y2 += coef[s + 6] * u0 + coef[s + 7] * u1 + coef[s + 8] * u2;
+    }
+    const b = n * 3;
+    y[b] = y0; y[b + 1] = y1; y[b + 2] = y2;
+  }
+  const fx = L.fixed;
+  for (let i = 0; i < y.length; i++) if (fx[i]) y[i] = 0;
+}
+
+export function applyOp(L, x, y) {
+  if (L.asm) { applyAssembled(L, x, y); return; }
   if (L.st) { applyStencil(L, x, y); return; }
   y.fill(0);
   const ue = L.ue, ye = L.ye, conn = L.conn, ne = L.ne;
@@ -400,11 +478,14 @@ function applyOp(L, x, y) {
   for (let i = 0; i < y.length; i++) if (fx[i]) y[i] = 0;
 }
 
-function finishLevel(L) {
+/** Diagonal, Jacobi weight (from `omega` if given — for a stiffness that is Σ w K̂ the weight hardly depends on w, so
+ *  shape optimisation measures it once and reuses it), work vectors. */
+function finishLevel(L, omega) {
   const nd = L.nn * 3;
   L.ue = new Float64Array(24); L.ye = new Float64Array(24);
   L.diag = new Float64Array(nd);
   for (let e = 0; e < L.ne; e++) for (let a = 0; a < 24; a++) {
+    if (L.skip && L.skip[e]) break;
     const v = L.w ? L.w[e] * L.K[a * 25] : L.Ke[e * 576 + a * 25];
     L.diag[L.conn[e * 8 + (a / 3 | 0)] * 3 + a % 3] += v;
   }
@@ -419,6 +500,8 @@ function finishLevel(L) {
   }
   L.invDiag = new Float64Array(nd);
   for (let i = 0; i < nd; i++) L.invDiag[i] = L.fixed[i] ? 0 : 1 / L.diag[i];
+  L.r = new Float64Array(nd); L.t = new Float64Array(nd);
+  if (omega > 0) { L.omega = omega; return; }
   // Largest eigenvalue of D⁻¹A by a few power iterations (deterministic start) → Jacobi weight 4 / (3 λ).
   const x = new Float64Array(nd), y = new Float64Array(nd);
   let seed = 12345;
@@ -433,10 +516,9 @@ function finishLevel(L) {
     for (let i = 0; i < nd; i++) x[i] = y[i] * s;
   }
   L.omega = 4 / (3 * lam * 1.05);
-  L.r = new Float64Array(nd); L.t = new Float64Array(nd);
 }
 
-function coarsen(F, el) {
+function coarsen(F, el, omega) {
   const cx = (F.cx + 1) >> 1, cy = (F.cy + 1) >> 1, cz = (F.cz + 1) >> 1;
   const FNX = F.cx + 1, FNY = F.cy + 1, NX = cx + 1, NY = cy + 1, NZ = cz + 1;
   const cellMap = new Int32Array(cx * cy * cz).fill(-1), cells = [], child = [];
@@ -470,11 +552,12 @@ function coarsen(F, el) {
   }
   // Galerkin element matrices: K_C = Σ_children Pᵀ K_child P (fixed fine dofs masked out of the child first).
   const Ke = new Float32Array(ne * 576), acc = new Float64Array(576), tmp = new Float64Array(576), kc = new Float64Array(576);
+  const skip = F.w ? F.skip : null;
   for (let e = 0; e < ne; e++) {
     acc.fill(0);
     for (let o = 0; o < 8; o++) {
       const fe = child[e * 8 + o];
-      if (fe < 0) continue;
+      if (fe < 0 || (skip && skip[fe])) continue;
       let masked = false;
       for (let a = 0; a < 8 && !masked; a++) { const b = F.conn[fe * 8 + a] * 3; if (F.fixed[b] || F.fixed[b + 1] || F.fixed[b + 2]) masked = true; }
       if (F.w && !masked) {
@@ -495,7 +578,7 @@ function coarsen(F, el) {
     }
   }
   const L = { cx, cy, cz, ne, cell: Int32Array.from(cells), conn, nn: nodeGrid.length, nodeGrid: Int32Array.from(nodeGrid), Ke, pIdx, pW };
-  finishLevel(L);
+  finishLevel(L, omega);
   return L;
 }
 
@@ -541,9 +624,9 @@ const NU_SMOOTH = 2;         // Jacobi sweeps before and after each coarse corre
 function vcycle(levels, l, b, x) {
   const L = levels[l];
   if (L.chol) { denseSolve(L, b, x); return; }
-  const n = b.length, r = L.r, t = L.t, inv = L.invDiag, om = L.omega;
+  const n = b.length, r = L.r, t = L.t, inv = L.invDiag, om = L.omega, nus = L.nu || NU_SMOOTH;
   for (let i = 0; i < n; i++) x[i] = om * inv[i] * b[i];
-  for (let s = 1; s < NU_SMOOTH; s++) { applyOp(L, x, t); for (let i = 0; i < n; i++) x[i] += om * inv[i] * (b[i] - t[i]); }
+  for (let s = 1; s < nus; s++) { applyOp(L, x, t); for (let i = 0; i < n; i++) x[i] += om * inv[i] * (b[i] - t[i]); }
   applyOp(L, x, t);
   for (let i = 0; i < n; i++) r[i] = b[i] - t[i];
   const C = levels[l + 1], bc = C.b || (C.b = new Float64Array(C.nn * 3)), xc = C.x || (C.x = new Float64Array(C.nn * 3));
@@ -561,15 +644,15 @@ function vcycle(levels, l, b, x) {
     x[f * 3] += w * xc[cn * 3]; x[f * 3 + 1] += w * xc[cn * 3 + 1]; x[f * 3 + 2] += w * xc[cn * 3 + 2];
   }
   for (let i = 0; i < n; i++) if (L.fixed[i]) x[i] = 0;
-  for (let s = 0; s < NU_SMOOTH; s++) { applyOp(L, x, t); for (let i = 0; i < n; i++) x[i] += om * inv[i] * (b[i] - t[i]); }
+  for (let s = 0; s < nus; s++) { applyOp(L, x, t); for (let i = 0; i < n; i++) x[i] += om * inv[i] * (b[i] - t[i]); }
 }
 
 // ---------------------------------------------------------------------------------------------- helpers
 
-function triList(t) { return t == null ? [] : typeof t === "number" ? [t] : Array.from(t); }
+export function triList(t) { return t == null ? [] : typeof t === "number" ? [t] : Array.from(t); }
 
 /** Compact node ids (filtered by `ok`) within `radius` of any of the triangles. */
-function nodesNear(pos, tris, g, nodeMap, radius, ok) {
+export function nodesNear(pos, tris, g, nodeMap, radius, ok) {
   const { nx, ny, nz, v, origin } = g, NX = nx + 1, NY = ny + 1, NZ = nz + 1, nt = (pos.length / 9) | 0;
   const hit = new Set(), q = [0, 0, 0], r2 = radius * radius;
   for (const t of tris) {
@@ -621,6 +704,236 @@ function emptyResult(g, frac, words, warnings, stats, nv) {
   };
 }
 
+// ---------------------------------------------------------------------------------------------- reusable steps
+// solveStrength is built from these; topo.js (shape optimisation) reuses them with a stiffness that changes per solve.
+
+/** The element for Poisson's ratio nu plus its 8 child-octant Galerkin blocks (for coarsening a w·K̂ level). */
+export function elementWithGalerkin(nu) {
+  const el = hexElement(nu);
+  if (!el.M) el.M = PN.map((P) => { const m = new Float64Array(576), t = new Float64Array(576); addGalerkin(m, el.K, 0, P, t); return m; });
+  return el;
+}
+
+/**
+ * Steps 2–4 of the check on a voxelised part: elements, face-connected pieces (those not touching a hold are left out,
+ * with a warning), level-0 mesh, supports and the load vector f (N). Returns the problem, or { empty: true, words,
+ * warnings } when there is nothing to solve (warnings: the list to report, which is sometimes a fresh one).
+ */
+export function setupProblem(positions, g, frac, h, { fixed = [], loads = [], gravity = false, material = MATERIALS[0] } = {}, warnings = [], stats = {}) {
+  const nu = material.nu ?? 0.35;
+  const { nx, ny, nz } = g, N = g.n, sxy = nx * ny, NX = nx + 1, NY = ny + 1, NN = NX * NY * (nz + 1);
+
+  // 2. elements and pieces (face-connected)
+  const elemOf = new Int32Array(N).fill(-1), cells = [];
+  for (let i = 0; i < N; i++) if (frac[i] >= FILL_MIN) { elemOf[i] = cells.length; cells.push(i); }
+  const nAll = cells.length;
+  stats.voxels = nAll;
+  if (nAll === 0)
+    return { empty: true, words: "There's nothing solid to check: the part is too thin or not closed.",
+      warnings: ["The part came out empty: it may be thinner than the voxels or not a closed shape."] };
+  const comp = new Int32Array(nAll).fill(-1), stack = [];
+  let ncomp = 0;
+  for (let s = 0; s < nAll; s++) {
+    if (comp[s] >= 0) continue;
+    comp[s] = ncomp; stack.push(s);
+    while (stack.length) {
+      const e = stack.pop(), c = cells[e], i = c % nx, j = ((c / nx) | 0) % ny, k = (c / sxy) | 0;
+      const nb = [i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < ny - 1 ? c + nx : -1, k > 0 ? c - sxy : -1, k < nz - 1 ? c + sxy : -1];
+      for (const d of nb) { if (d < 0) continue; const f = elemOf[d]; if (f >= 0 && comp[f] < 0) { comp[f] = ncomp; stack.push(f); } }
+    }
+    ncomp++;
+  }
+  // all-element node map (grid node → index) to find supports before pieces are chosen
+  const gridNode = (c, a) => (c % nx + (a & 1)) + NX * ((((c / nx) | 0) % ny + ((a >> 1) & 1)) + NY * (((c / sxy) | 0) + (a >> 2)));
+  const allNode = new Int32Array(NN).fill(-1), allNodeGrid = [];
+  for (let e = 0; e < nAll; e++) for (let a = 0; a < 8; a++) {
+    const gi = gridNode(cells[e], a);
+    if (allNode[gi] < 0) { allNode[gi] = allNodeGrid.length; allNodeGrid.push(gi); }
+  }
+  const fixedTris = fixed.flatMap((s) => triList(s));
+  let fixedNodes = nodesNear(positions, fixedTris, g, allNode, 0.6 * h);
+  if (fixedTris.length && fixedNodes.length === 0) fixedNodes = nodesNear(positions, fixedTris, g, allNode, 1.0 * h);
+  if (fixedNodes.length === 0)
+    return { empty: true, words: "It needs something to hold it still: tap the faces that are screwed, glued or resting on something.",
+      warnings: [fixedTris.length ? "The held-still faces you picked don't touch the solid part." : "Nothing is held still yet, so the part would just fly away."] };
+  const isFixedAll = new Uint8Array(allNodeGrid.length);
+  for (const n of fixedNodes) isFixedAll[n] = 1;
+  const compFixed = new Uint8Array(ncomp);
+  for (let e = 0; e < nAll; e++) {
+    if (compFixed[comp[e]]) continue;
+    for (let a = 0; a < 8; a++) if (isFixedAll[allNode[gridNode(cells[e], a)]]) { compFixed[comp[e]] = 1; break; }
+  }
+  let floating = 0;
+  for (let c = 0; c < ncomp; c++) if (!compFixed[c]) floating++;
+  if (floating > 0) warnings.push(floating === 1
+    ? "One piece isn't joined to the part that is held still, so it would fall off. It was left out of the check."
+    : `${floating} pieces aren't joined to the part that is held still, so they would fall off. They were left out of the check.`);
+
+  // 3. level 0 (solved elements only)
+  const sel = [];
+  for (let e = 0; e < nAll; e++) if (compFixed[comp[e]]) sel.push(e);
+  const ne = sel.length, nodeMap = new Int32Array(NN).fill(-1), nodeGrid = [], conn = new Int32Array(ne * 8);
+  const w = new Float64Array(ne), cell0 = new Int32Array(ne);
+  const incident = [];
+  for (let q = 0; q < ne; q++) {
+    const c = cells[sel[q]];
+    cell0[q] = c; w[q] = frac[c];
+    for (let a = 0; a < 8; a++) {
+      const gi = gridNode(c, a);
+      if (nodeMap[gi] < 0) { nodeMap[gi] = nodeGrid.length; nodeGrid.push(gi); incident.push(0); }
+      conn[q * 8 + a] = nodeMap[gi]; incident[nodeMap[gi]]++;
+    }
+  }
+  const nn = nodeGrid.length, ndof = nn * 3;
+  const el = elementWithGalerkin(nu);
+  const fixedDof = new Uint8Array(ndof);
+  let nFixedNodes = 0;
+  for (const n of fixedNodes) {
+    const m = nodeMap[allNodeGrid[n]];
+    if (m >= 0) { fixedDof[m * 3] = fixedDof[m * 3 + 1] = fixedDof[m * 3 + 2] = 1; nFixedNodes++; }
+  }
+
+  // 4. loads (N, spread evenly over the surface nodes near each load's triangles)
+  const f = new Float64Array(ndof);
+  const surface = (m) => incident[m] < 8;
+  const nodeFill = new Float64Array(nn);
+  for (let q = 0; q < ne; q++) for (let a = 0; a < 8; a++) nodeFill[conn[q * 8 + a]] += w[q];
+  let totalLoad = 0, lostLoad = 0, clampedLoad = 0;
+  const loadNodes = [];
+  for (const ld of loads) {
+    const F = ld.force || [0, 0, 0], mag = Math.hypot(F[0], F[1], F[2]);
+    loadNodes.push(null);
+    if (!(mag > 0)) continue;
+    totalLoad += mag;
+    const tris = triList(ld.triangles);
+    let nodes = nodesNear(positions, tris, g, nodeMap, 0.6 * h, surface);
+    if (nodes.length === 0) nodes = nodesNear(positions, tris, g, nodeMap, 1.2 * h, surface);
+    if (nodes.length === 0) {
+      // On a piece that was left out, or not touching the part at all.
+      const anyNode = nodesNear(positions, tris, g, allNode, 1.2 * h);
+      lostLoad += mag;
+      warnings.push(anyNode.length ? "A load sits on a piece that isn't held still, so it was left out."
+        : "One load isn't touching the part, so it was left out.");
+      continue;
+    }
+    loadNodes[loadNodes.length - 1] = nodes;
+    // Each node carries the share of the surface it stands for: on a flat face that is ¼ of each of its (up to 4)
+    // cube faces, so weighting by the filled cubes around it gives the textbook "consistent" nodal loads and no fake
+    // hot spots at the edges of the loaded patch.
+    let wsum = 0, onFixed = 0;
+    for (const m of nodes) wsum += nodeFill[m];
+    for (const m of nodes) {
+      const s = nodeFill[m] / wsum;
+      if (fixedDof[m * 3]) { onFixed += s; continue; }
+      for (let c = 0; c < 3; c++) f[m * 3 + c] += F[c] * s;
+    }
+    clampedLoad += mag * onFixed;
+  }
+  if (totalLoad > 0 && clampedLoad > 0.5 * totalLoad)
+    warnings.push("A load presses right where the part is held still, so it can hardly bend anything there.");
+  const gvec = gravity === true ? [0, 0, -9.81] : Array.isArray(gravity) ? gravity : null;
+  if (gvec) {
+    const rho = (material.densityGcm3 || 1) * 1e-6;          // kg/mm³
+    for (let q = 0; q < ne; q++) {
+      const m = rho * h * h * h * w[q] / 8;
+      for (let a = 0; a < 8; a++) { const b = conn[q * 8 + a] * 3; f[b] += m * gvec[0]; f[b + 1] += m * gvec[1]; f[b + 2] += m * gvec[2]; }
+    }
+  }
+  for (let i = 0; i < ndof; i++) if (fixedDof[i]) f[i] = 0;
+  let fnorm = 0;
+  for (let i = 0; i < ndof; i++) fnorm += f[i] * f[i];
+  fnorm = Math.sqrt(fnorm);
+  stats.dofs = ndof - nFixedNodes * 3;
+  if (!(fnorm > 0))
+    return { empty: true, warnings, words: totalLoad > 0 && lostLoad < totalLoad ? "The load sits right on the held-still part, so nothing bends."
+      : "Nothing is pushing or pulling on it yet: add a load (a 1 kg weight is about 10 N)." };
+  return { nx, ny, nz, N, sxy, NX, NY, NN, cells, nAll, sel, ne, nodeMap, nodeGrid: Int32Array.from(nodeGrid), conn, w, cell0,
+    incident, nn, ndof, el, fixedDof, fixedNodes, allNode, allNodeGrid, f, loadNodes, totalLoad, lostLoad };
+}
+
+/** Step 5a: the multigrid hierarchy over level 0. omegas: Jacobi weights to reuse per level (skips power iteration). */
+export function buildLevels(L0, el, { NX, NY, stencil = true, coarseFree = 700, omegas = null, smooth = null, reuse = null } = {}) {
+  if (stencil && !L0.asm) buildStencil(L0, NX, NY);
+  finishLevel(L0, omegas ? omegas[0] : undefined);
+  if (reuse && reuse.levels.length > 1 && reuse.levels[0] === L0) {
+    // keep the coarse levels of an earlier, similar stiffness: still a symmetric positive preconditioner, just a
+    // slightly less exact one, for a fraction of the set-up
+    if (smooth) L0.nu = Array.isArray(smooth) ? smooth[0] : smooth;
+    return { levels: reuse.levels, top: reuse.top, omegas: reuse.omegas };
+  }
+  const levels = [L0];
+  while (levels[levels.length - 1].free > coarseFree && levels.length < 12) {
+    const F = levels[levels.length - 1];
+    if (F.cx === 1 && F.cy === 1 && F.cz === 1) break;
+    levels.push(coarsen(F, el, omegas ? omegas[levels.length] : undefined));
+  }
+  let top = levels[levels.length - 1];
+  if (levels.length === 1) {           // tiny problem: make a dense level of it
+    const Ke = new Float32Array(L0.ne * 576);
+    for (let q = 0; q < L0.ne; q++) for (let k = 0; k < 576; k++) Ke[q * 576 + k] = L0.w[q] * el.K[k];
+    top = { ...L0, w: null, Ke };
+  }
+  denseFactor(top);
+  if (smooth) levels.forEach((L, l) => { L.nu = Array.isArray(smooth) ? smooth[Math.min(l, smooth.length - 1)] : smooth; });
+  return { levels, top, omegas: levels.map((L) => L.omega) };
+}
+
+/**
+ * Step 5b: conjugate gradients on levels[0] preconditioned by one V-cycle, from the start u (warm start: pass the
+ * previous answer; it is zeroed on fixed dofs). Stops when |r| < tol |b|. onIter(rel, it) after every step.
+ */
+export function pcgSolve(levels, top, b, u, { tol = 1e-6, maxIter = 3000, onIter, energyTol = 0 } = {}) {
+  const L0 = levels[0], ndof = b.length;
+  const r = Float64Array.from(b), z = new Float64Array(ndof), p = new Float64Array(ndof), Ap = new Float64Array(ndof);
+  let warm = false;
+  for (let i = 0; i < ndof; i++) { if (L0.fixed[i]) u[i] = 0; else if (u[i] !== 0) warm = true; }
+  let bnorm = 0;
+  for (let i = 0; i < ndof; i++) bnorm += b[i] * b[i];
+  bnorm = Math.sqrt(bnorm);
+  if (warm) {
+    applyOp(L0, u, Ap);
+    let rr = 0;
+    for (let i = 0; i < ndof; i++) { r[i] = b[i] - Ap[i]; rr += r[i] * r[i]; }
+    const rel0 = Math.sqrt(rr) / bnorm;
+    if (rel0 < tol) return { it: 0, rel: rel0, converged: true, broke: false };
+  }
+  const precond = levels.length === 1 ? (rr, zz) => denseSolve(top, rr, zz) : (rr, zz) => vcycle(levels, 0, rr, zz);
+  precond(r, z);
+  p.set(z);
+  let rz = 0;
+  for (let i = 0; i < ndof; i++) rz += r[i] * z[i];
+  let it = 0, rel = 1, converged = false, broke = false;
+  // energyTol > 0: stop instead when a step changes the energy bᵀu by less than energyTol of it (each CG step lowers
+  // the energy error by alpha·rᵀz, so this tracks the compliance — what shape optimisation needs — not the residual,
+  // which stiff patches next to soft ones keep large long after the displacements have settled)
+  let bu = 0;
+  if (energyTol > 0) for (let i = 0; i < ndof; i++) bu += b[i] * u[i];
+  for (it = 0; it < maxIter; it++) {
+    applyOp(L0, p, Ap);
+    let pAp = 0;
+    for (let i = 0; i < ndof; i++) pAp += p[i] * Ap[i];
+    if (!(pAp > 0)) { broke = true; break; }
+    const alpha = rz / pAp;
+    let rr = 0;
+    for (let i = 0; i < ndof; i++) { u[i] += alpha * p[i]; r[i] -= alpha * Ap[i]; rr += r[i] * r[i]; }
+    rel = Math.sqrt(rr) / bnorm;
+    if (onIter) onIter(rel, it);
+    if (energyTol > 0) {
+      let bp = 0;
+      for (let i = 0; i < ndof; i++) bp += b[i] * p[i];
+      bu += alpha * bp;
+      if (alpha * rz < energyTol * Math.abs(bu)) { converged = true; it++; break; }
+    } else if (rel < tol) { converged = true; it++; break; }
+    precond(r, z);
+    let rzNew = 0;
+    for (let i = 0; i < ndof; i++) rzNew += r[i] * z[i];
+    const beta = rzNew / rz;
+    rz = rzNew;
+    for (let i = 0; i < ndof; i++) p[i] = z[i] + beta * p[i];
+  }
+  return { it, rel, converged, broke };
+}
+
 // ---------------------------------------------------------------------------------------------- the check
 
 /** See CONTRACTS-style description at the top of this file. */
@@ -670,7 +983,7 @@ export function solveStrength(positions, opts = {}) {
     shown = f;
     if (onProgress) try { onProgress(f); } catch { /* the UI's problem, not the solver's */ }
   };
-  const warnings = [], E = material.E, nu = material.nu ?? 0.35;
+  const warnings = [], E = material.E;
   const nv = (positions.length / 3) | 0;
   const stats = { voxels: 0, dofs: 0, iterations: 0, ms: 0, levels: 0, h: 0, msVoxels: 0, msSetup: 0, msSolve: 0, msPost: 0 };
 
@@ -700,156 +1013,14 @@ export function solveStrength(positions, opts = {}) {
   if (vox.badRays > 0) warnings.push("The model has small gaps in its surface; they were patched over for this check.");
   stats.msVoxels = now() - T0;
   progress(0.1);
-  const { nx, ny, nz } = g, N = g.n, sxy = nx * ny, NX = nx + 1, NY = ny + 1, NN = NX * NY * (nz + 1);
-
-  // 2. elements and pieces (face-connected)
-  const elemOf = new Int32Array(N).fill(-1), cells = [];
-  for (let i = 0; i < N; i++) if (frac[i] >= FILL_MIN) { elemOf[i] = cells.length; cells.push(i); }
-  const nAll = cells.length;
-  stats.voxels = nAll;
-  if (nAll === 0) {
-    stats.ms = now() - T0;
-    return emptyResult(g, frac, "There's nothing solid to check: the part is too thin or not closed.",
-      ["The part came out empty: it may be thinner than the voxels or not a closed shape."], stats, nv);
-  }
-  const comp = new Int32Array(nAll).fill(-1), stack = [];
-  let ncomp = 0;
-  for (let s = 0; s < nAll; s++) {
-    if (comp[s] >= 0) continue;
-    comp[s] = ncomp; stack.push(s);
-    while (stack.length) {
-      const e = stack.pop(), c = cells[e], i = c % nx, j = ((c / nx) | 0) % ny, k = (c / sxy) | 0;
-      const nb = [i > 0 ? c - 1 : -1, i < nx - 1 ? c + 1 : -1, j > 0 ? c - nx : -1, j < ny - 1 ? c + nx : -1, k > 0 ? c - sxy : -1, k < nz - 1 ? c + sxy : -1];
-      for (const d of nb) { if (d < 0) continue; const f = elemOf[d]; if (f >= 0 && comp[f] < 0) { comp[f] = ncomp; stack.push(f); } }
-    }
-    ncomp++;
-  }
-  // all-element node map (grid node → index) to find supports before pieces are chosen
-  const gridNode = (c, a) => (c % nx + (a & 1)) + NX * ((((c / nx) | 0) % ny + ((a >> 1) & 1)) + NY * (((c / sxy) | 0) + (a >> 2)));
-  const allNode = new Int32Array(NN).fill(-1), allNodeGrid = [];
-  for (let e = 0; e < nAll; e++) for (let a = 0; a < 8; a++) {
-    const gi = gridNode(cells[e], a);
-    if (allNode[gi] < 0) { allNode[gi] = allNodeGrid.length; allNodeGrid.push(gi); }
-  }
-  const fixedTris = fixed.flatMap((s) => triList(s));
-  let fixedNodes = nodesNear(positions, fixedTris, g, allNode, 0.6 * h);
-  if (fixedTris.length && fixedNodes.length === 0) fixedNodes = nodesNear(positions, fixedTris, g, allNode, 1.0 * h);
-  if (fixedNodes.length === 0) {
-    stats.ms = now() - T0;
-    return emptyResult(g, frac, "It needs something to hold it still: tap the faces that are screwed, glued or resting on something.",
-      [fixedTris.length ? "The held-still faces you picked don't touch the solid part." : "Nothing is held still yet, so the part would just fly away."], stats, nv);
-  }
-  const isFixedAll = new Uint8Array(allNodeGrid.length);
-  for (const n of fixedNodes) isFixedAll[n] = 1;
-  const compFixed = new Uint8Array(ncomp);
-  for (let e = 0; e < nAll; e++) {
-    if (compFixed[comp[e]]) continue;
-    for (let a = 0; a < 8; a++) if (isFixedAll[allNode[gridNode(cells[e], a)]]) { compFixed[comp[e]] = 1; break; }
-  }
-  let floating = 0;
-  for (let c = 0; c < ncomp; c++) if (!compFixed[c]) floating++;
-  if (floating > 0) warnings.push(floating === 1
-    ? "One piece isn't joined to the part that is held still, so it would fall off. It was left out of the check."
-    : `${floating} pieces aren't joined to the part that is held still, so they would fall off. They were left out of the check.`);
-
-  // 3. level 0 (solved elements only)
-  const sel = [];
-  for (let e = 0; e < nAll; e++) if (compFixed[comp[e]]) sel.push(e);
-  const ne = sel.length, nodeMap = new Int32Array(NN).fill(-1), nodeGrid = [], conn = new Int32Array(ne * 8);
-  const w = new Float64Array(ne), cell0 = new Int32Array(ne);
-  const incident = [];
-  for (let q = 0; q < ne; q++) {
-    const c = cells[sel[q]];
-    cell0[q] = c; w[q] = frac[c];
-    for (let a = 0; a < 8; a++) {
-      const gi = gridNode(c, a);
-      if (nodeMap[gi] < 0) { nodeMap[gi] = nodeGrid.length; nodeGrid.push(gi); incident.push(0); }
-      conn[q * 8 + a] = nodeMap[gi]; incident[nodeMap[gi]]++;
-    }
-  }
-  const nn = nodeGrid.length, ndof = nn * 3;
-  const el = hexElement(nu);
-  if (!el.M) el.M = PN.map((P) => { const m = new Float64Array(576), t = new Float64Array(576); addGalerkin(m, el.K, 0, P, t); return m; });
-  const fixedDof = new Uint8Array(ndof);
-  let nFixedNodes = 0;
-  for (const n of fixedNodes) {
-    const m = nodeMap[allNodeGrid[n]];
-    if (m >= 0) { fixedDof[m * 3] = fixedDof[m * 3 + 1] = fixedDof[m * 3 + 2] = 1; nFixedNodes++; }
-  }
-
-  // 4. loads (N, spread evenly over the surface nodes near each load's triangles)
-  const f = new Float64Array(ndof);
-  const surface = (m) => incident[m] < 8;
-  const nodeFill = new Float64Array(nn);
-  for (let q = 0; q < ne; q++) for (let a = 0; a < 8; a++) nodeFill[conn[q * 8 + a]] += w[q];
-  let totalLoad = 0, lostLoad = 0, clampedLoad = 0;
-  for (const ld of loads) {
-    const F = ld.force || [0, 0, 0], mag = Math.hypot(F[0], F[1], F[2]);
-    if (!(mag > 0)) continue;
-    totalLoad += mag;
-    const tris = triList(ld.triangles);
-    let nodes = nodesNear(positions, tris, g, nodeMap, 0.6 * h, surface);
-    if (nodes.length === 0) nodes = nodesNear(positions, tris, g, nodeMap, 1.2 * h, surface);
-    if (nodes.length === 0) {
-      // On a piece that was left out, or not touching the part at all.
-      const anyNode = nodesNear(positions, tris, g, allNode, 1.2 * h);
-      lostLoad += mag;
-      warnings.push(anyNode.length ? "A load sits on a piece that isn't held still, so it was left out."
-        : "One load isn't touching the part, so it was left out.");
-      continue;
-    }
-    // Each node carries the share of the surface it stands for: on a flat face that is ¼ of each of its (up to 4)
-    // cube faces, so weighting by the filled cubes around it gives the textbook "consistent" nodal loads and no fake
-    // hot spots at the edges of the loaded patch.
-    let wsum = 0, onFixed = 0;
-    for (const m of nodes) wsum += nodeFill[m];
-    for (const m of nodes) {
-      const s = nodeFill[m] / wsum;
-      if (fixedDof[m * 3]) { onFixed += s; continue; }
-      for (let c = 0; c < 3; c++) f[m * 3 + c] += F[c] * s;
-    }
-    clampedLoad += mag * onFixed;
-  }
-  if (totalLoad > 0 && clampedLoad > 0.5 * totalLoad)
-    warnings.push("A load presses right where the part is held still, so it can hardly bend anything there.");
-  const gvec = gravity === true ? [0, 0, -9.81] : Array.isArray(gravity) ? gravity : null;
-  if (gvec) {
-    const rho = (material.densityGcm3 || 1) * 1e-6;          // kg/mm³
-    for (let q = 0; q < ne; q++) {
-      const m = rho * h * h * h * w[q] / 8;
-      for (let a = 0; a < 8; a++) { const b = conn[q * 8 + a] * 3; f[b] += m * gvec[0]; f[b + 1] += m * gvec[1]; f[b + 2] += m * gvec[2]; }
-    }
-  }
-  for (let i = 0; i < ndof; i++) if (fixedDof[i]) f[i] = 0;
-  let fnorm = 0;
-  for (let i = 0; i < ndof; i++) fnorm += f[i] * f[i];
-  fnorm = Math.sqrt(fnorm);
-  stats.dofs = ndof - nFixedNodes * 3;
-  if (!(fnorm > 0)) {
-    stats.ms = now() - T0;
-    const r = emptyResult(g, frac, totalLoad > 0 && lostLoad < totalLoad ? "The load sits right on the held-still part, so nothing bends."
-      : "Nothing is pushing or pulling on it yet: add a load (a 1 kg weight is about 10 N).", warnings, stats, nv);
-    return r;
-  }
+  const P = setupProblem(positions, g, frac, h, { fixed, loads, gravity, material }, warnings, stats);
+  if (P.empty) { stats.ms = now() - T0; return emptyResult(g, frac, P.words, P.warnings, stats, nv); }
+  const { nx, ny, nz, N, sxy, NX, NY, NN, cells, nAll, sel, ne, nodeMap, nodeGrid, conn, w, cell0, nn, ndof, el, fixedDof, f } = P;
 
   // 5. multigrid hierarchy + PCG.  Solve A u = f / (E h) with A = Σ w K̂ (dimensionless).
   const T1 = now();
-  const L0 = { cx: nx, cy: ny, cz: nz, ne, cell: cell0, conn, nn, nodeGrid: Int32Array.from(nodeGrid), K: el.K, w, fixed: fixedDof };
-  if (!opts._noStencil) buildStencil(L0, NX, NY);
-  finishLevel(L0);
-  const levels = [L0];
-  while (levels[levels.length - 1].free > 700 && levels.length < 12) {
-    const F = levels[levels.length - 1];
-    if (F.cx === 1 && F.cy === 1 && F.cz === 1) break;
-    levels.push(coarsen(F, el));
-  }
-  let top = levels[levels.length - 1];
-  if (levels.length === 1) {           // tiny problem: make a dense level of it
-    const Ke = new Float32Array(ne * 576);
-    for (let q = 0; q < ne; q++) for (let k = 0; k < 576; k++) Ke[q * 576 + k] = w[q] * el.K[k];
-    top = { ...L0, w: null, Ke };
-  }
-  denseFactor(top);
+  const L0 = { cx: nx, cy: ny, cz: nz, ne, cell: cell0, conn, nn, nodeGrid, K: el.K, w, fixed: fixedDof };
+  const { levels, top } = buildLevels(L0, el, { NX, NY, stencil: !opts._noStencil });
   stats.levels = levels.length;
   stats.msSetup = now() - T1;
   progress(0.2);
@@ -858,35 +1029,11 @@ export function solveStrength(positions, opts = {}) {
   const scale = 1 / (E * h);
   const b = new Float64Array(ndof);
   for (let i = 0; i < ndof; i++) b[i] = f[i] * scale;
-  const u = new Float64Array(ndof), r = Float64Array.from(b), z = new Float64Array(ndof), p = new Float64Array(ndof), Ap = new Float64Array(ndof);
-  const precond = levels.length === 1 ? (rr, zz) => denseSolve(top, rr, zz) : (rr, zz) => vcycle(levels, 0, rr, zz);
-  let bnorm = 0;
-  for (let i = 0; i < ndof; i++) bnorm += b[i] * b[i];
-  bnorm = Math.sqrt(bnorm);
-  precond(r, z);
-  p.set(z);
-  let rz = 0;
-  for (let i = 0; i < ndof; i++) rz += r[i] * z[i];
-  let it = 0, rel = 1, converged = false, broke = false;
+  const u = new Float64Array(ndof);
   const logTol = Math.log(tol);
-  for (it = 0; it < maxIter; it++) {
-    applyOp(L0, p, Ap);
-    let pAp = 0;
-    for (let i = 0; i < ndof; i++) pAp += p[i] * Ap[i];
-    if (!(pAp > 0)) { broke = true; break; }
-    const alpha = rz / pAp;
-    let rr = 0;
-    for (let i = 0; i < ndof; i++) { u[i] += alpha * p[i]; r[i] -= alpha * Ap[i]; rr += r[i] * r[i]; }
-    rel = Math.sqrt(rr) / bnorm;
-    progress(0.2 + 0.75 * Math.min(1, Math.log(Math.max(rel, 1e-300)) / logTol));
-    if (rel < tol) { converged = true; it++; break; }
-    precond(r, z);
-    let rzNew = 0;
-    for (let i = 0; i < ndof; i++) rzNew += r[i] * z[i];
-    const beta = rzNew / rz;
-    rz = rzNew;
-    for (let i = 0; i < ndof; i++) p[i] = z[i] + beta * p[i];
-  }
+  const sol = pcgSolve(levels, top, b, u, { tol, maxIter, energyTol: opts.energyTol > 0 ? opts.energyTol : 0,
+    onIter: (rel) => progress(0.2 + 0.75 * Math.min(1, Math.log(Math.max(rel, 1e-300)) / logTol)) });
+  const { it, rel, converged, broke } = sol;
   stats.iterations = it;
   stats.residual = rel;
   stats.msSolve = now() - T2;

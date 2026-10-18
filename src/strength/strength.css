@@ -43,3 +43,10 @@
   .rss-view { flex: 0 0 46vh; }
   .rss-side { width: auto; border-left: 0; border-top: 1px solid rgba(60, 40, 10, .1); }
 }
+
+.rss-lighter { margin-top: 14px; padding: 10px 12px; border-radius: 12px; background: rgba(47, 122, 58, .07); }
+.rss-outs { display: grid; grid-template-columns: repeat(2, 1fr); gap: 6px; margin: 10px 0 6px; }
+.rss-out { display: flex; flex-direction: column; gap: 2px; text-align: left; border: 1.5px solid rgba(60, 40, 10, .16); background: #fff; border-radius: 12px;
+  padding: 8px 10px; font: 13px/1.3 inherit; color: #291f18; cursor: pointer; }
+.rss-out.on { border-color: #8d5702; box-shadow: 0 0 0 3px rgba(141, 87, 2, .15); }
+.rss-out .ok { color: #2f7a3a; font-weight: 600; } .rss-out .bad { color: #a3361f; font-weight: 600; }

@@ -79,3 +79,63 @@ sections and version numbers; get the details EXACTLY right (a wrong file can't 
 be at the printer's resolution (the app sets the slicer's display pixels to the printer's); resample if not. Decode
 PNGs without a DOM (fflate inflate + a small PNG decoder for 8-bit greyscale). Round-trip test: write → parse → same
 layers. If any machine id/field is uncertain, say so in the report rather than guess.
+
+## 4. `topo.js` — "Make it lighter" (shape / topology optimisation)
+Runs after the "Will it hold?" picks (fea.js `solveStrength`): same `material`, `fixed`, `loads`.
+```js
+export async function optimizeShape(positions, {
+  material, fixed: [[tri…]…], loads: [{ triangles, force: [x, y, z] }],   // exactly as solveStrength takes them
+  keepFraction = 0.4,           // 0.15–0.9: share of the part's volume to keep
+  minThickness = 2,             // mm; filter radius = max(1.5 h, minThickness / 2)
+  maxIter = 60,                 // optimisation steps (stops a little earlier once it has settled)
+  voxelTarget = 30000,          // design voxels; ~20–40 s per outcome in a worker on a desktop
+  fillClosedVoids = false,      // true for resin: sealed hollows are filled in (they would trap liquid)
+  originalCheck,                // optional: a solveStrength result of the original, so it isn't recomputed
+  refine,                       // passed to the check (display mesh), as in the strength job
+  onProgress(f, preview?),      // f 0…1 (monotone); preview = { positions: Float32Array, iteration, compliance }
+}) → Promise<{
+  positions: Float32Array,      // the lighter part: closed manifold soup, outward normals; outside, held and pushed
+                                //   faces are exactly the original's (level set ∩ original); empty if nothing to do
+  words,                        // "40 % of the plastic: 24 g instead of 59.5 g. Holds with room to spare: …"
+  keepFraction,                 // as asked (clamped)
+  keptFraction,                 // printed volume / original volume
+  densityFraction,              // Σ fill·x̄ / Σ fill of the voxel field (hits keepFraction within 0.1 %)
+  massG, originalMassG,         // g, from material.densityGcm3
+  compliance, complianceHistory: [N·mm per step],   // fᵀu: lower = stiffer
+  iterations,
+  densities: Float32Array, frozen: Uint8Array,       // per voxel of grid (x̄ 0…1; 1 = kept solid because held/pushed)
+  grid: { dims: [nx, ny, nz], origin: [x, y, z], h },  // voxel i,j,k centre = origin + (i+½, j+½, k+½)·h
+  fixed: [[tri…]…], loads: [{ triangles, force }],  // the picks carried over to `positions` (remapPicks)
+  check,                        // solveStrength(positions, same material + remapped picks): the real safety factor
+                                //   (check.limitSafetyFactor), bend (check.maxDisplacement), vertexStress, words…
+  originalCheck: { safetyFactor, limitSafetyFactor, maxStress, maxDisplacement, holds, words, warnings, massG },
+  warnings: [string],           // e.g. sealed hollow inside, held/pushed areas too big for the asked lightness,
+                                //   "isn't one piece" (rare; a thin link is added first)
+  stats: { voxels, frozenVoxels, h, filterRadius, greyFraction, cgIterations, closedVoidVolume, pieces, exactFaces,
+           repairedVolume, msPrepare, msOptimize, msSolve, msPreview, msSurface, msCheck },
+  ms,
+  outcome?,                     // index, from optimizeOptions
+}>
+export async function optimizeOptions(positions, opts, fractions = [0.3, 0.45, 0.6]) → Promise<[outcome…]>
+  // sequential, sharing the voxels/set-up and the original's check; previews carry preview.outcome = index
+export function remapPicks(oldPositions, picks: [[tri…]…], newPositions, { tolerance = 1 mm, minDot = 0.8 })
+  → [[tri…]…]                   // new triangles whose centre is within tolerance of the region, normals agreeing
+```
+Method: SIMP (p = 3, Emin = 1e-9) on the part's own voxels, compliance minimisation with a volume constraint, density
+filter, optimality-criteria updates (move 0.2, bisection on λ), Heaviside projection β = 2 → 4 → 8 in the last third.
+Voxels within ~1.5 h of the held and pushed faces are frozen solid. fea.js does the solves (multigrid-preconditioned CG,
+warm-started, stopping on the energy) — `setupProblem`, `buildLevels`, `pcgSolve`, `buildAssembled`/`assembleLevel0` are
+exported for this; `solveStrength` takes an optional `energyTol` (topo.js uses 1e-8 for its checks: same numbers as the
+1e-6 residual stop, ~3× fewer steps on thin shapes). The result is forced into one piece joining every hold and push.
+
+### Worker job `"optimize"` (prep.worker.js)
+```js
+post:     { id, type: "optimize", positions: Float32Array, opts }      // opts as above minus onProgress;
+                                                                         // opts.fractions: [k…] → several outcomes
+progress: { id, progress: f }                                           // f 0…1
+          { id, progress: f, preview: { positions: Float32Array, iteration, compliance, outcome? } }   // ~every 5 steps,
+                                                                         //   positions' buffer transferred
+done:     { id, ok: true, result }     // result = one outcome, or an array of outcomes when opts.fractions was given;
+                                       //   every whole-buffer typed array in it is transferred, not copied
+fail:     { id, ok: false, error }
+```

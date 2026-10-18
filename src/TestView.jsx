@@ -77,7 +77,7 @@ function stressColour(s, yieldMPa) {
   return c;
 }
 
-export default function TestView({ positions, fixed = [], loads = [], mode, onPick, result, bend = false, yieldMPa = 50, relative = false }) {
+export default function TestView({ positions, fixed = [], loads = [], mode, onPick, result, bend = false, yieldMPa = 50, relative = false, frameKey = null, xray = false }) {
   const host = useRef(null), view = useRef(null), nbRef = useRef(null);
 
   useEffect(() => {
@@ -162,7 +162,9 @@ export default function TestView({ positions, fixed = [], loads = [], mode, onPi
     }
     geo.setAttribute("color", new THREE.BufferAttribute(col, 3));
     geo.computeVertexNormals();
-    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, side: THREE.DoubleSide }));
+    // "See inside": see-through, so the plastic carved out of a lighter shape shows
+    const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, side: THREE.DoubleSide,
+      transparent: xray, opacity: xray ? 0.42 : 1, depthWrite: !xray }));
     v.group.add(mesh); v.mesh = mesh;
     if (disp) {     // taps still pick faces of the original mesh: an invisible copy of it for the raycast
       const pg = new THREE.BufferGeometry();
@@ -183,7 +185,7 @@ export default function TestView({ positions, fixed = [], loads = [], mode, onPi
       const m = new THREE.Mesh(new THREE.SphereGeometry(size * 0.025, 16, 12), new THREE.MeshBasicMaterial({ color: 0xd11f1f }));
       m.position.set(...result.weakest.at); v.group.add(m);
     }
-    if (v.framed !== positions) {     // fit the whole part (its bounding sphere) in view, whatever the screen's shape
+    if (v.framed !== (frameKey || positions)) {     // fit the whole part (its bounding sphere) in view, whatever the screen's shape
       const c = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
       const r = 0.5 * Math.hypot(...b.size) || 10;
       const vf = (v.camera.fov * Math.PI) / 180, hf = 2 * Math.atan(Math.tan(vf / 2) * v.camera.aspect);
@@ -192,9 +194,9 @@ export default function TestView({ positions, fixed = [], loads = [], mode, onPi
       v.controls.target.set(...c);
       v.camera.position.set(c[0] + (d[0] / l) * dist, c[1] + (d[1] / l) * dist, c[2] + (d[2] / l) * dist);
       v.camera.near = Math.max(0.05, dist / 200); v.camera.far = dist * 20; v.camera.updateProjectionMatrix();
-      v.framed = positions;
+      v.framed = frameKey || positions;
     }
-  }, [positions, fixed, loads, mode, onPick, result, bend, yieldMPa, relative]);
+  }, [positions, fixed, loads, mode, onPick, result, bend, yieldMPa, relative, frameKey, xray]);
 
   return <div className="preview3d" ref={host} />;
 }
