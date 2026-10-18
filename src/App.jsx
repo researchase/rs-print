@@ -6,7 +6,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Viewport from "three-slicer/viewer";
 import { printerSettings, printerKeys, applyPreset, filamentPresets, resinCatalog } from "three-slicer/settings";
 import Preview3D from "./Preview3D.jsx";
-import TestView from "./TestView.jsx";
+import TestView, { adjacency, regionFrom } from "./TestView.jsx";
 import { MATERIALS } from "./lib/fea.js";
 import { PRINTERS, bedOf } from "./printers.js";
 import { parseStl, toStl, bounds, applyMatrix, volume } from "./lib/mesh.js";
@@ -269,6 +269,7 @@ export default function App() {
     setStrength(null);
     const same = (set) => set.length && tris.length && set.includes(tris[0]);
     if (tool === "fix") {
+      tapAt.current.set(tris, at);
       setFixedSets((cur) => (cur.some(same) ? cur.filter((x) => !same(x)) : [...cur, tris]));
       return;
     }
@@ -285,15 +286,84 @@ export default function App() {
     setLoadSets((cur) => (cur.some((l) => same(l.triangles)) ? cur.filter((l) => !same(l.triangles)) : [...cur, { triangles: tris, unit, at, dir }]));
   }, [tool, dir, part]);
   const loadsNow = useMemo(() => loadSets.map((l) => ({ ...l, force: l.unit.map((u) => u * kg * 9.81) })), [loadSets, kg]);
-  const runTest = async () => {
-    if (!part) return;
+  // ---- the test, and testing again after Violet (or the student) changed the design ----
+  const tapAt = useRef(new Map());                       // a held face's triangles → where it was tapped
+  const [before, setBefore] = useState(null);            // the last test of the earlier design, for "before → after"
+  const [violetNote, setVioletNote] = useState("");
+  const normalAt = (P, t) => {
+    const q = t * 9, ux = P[q + 3] - P[q], uy = P[q + 4] - P[q + 1], uz = P[q + 5] - P[q + 2], vx = P[q + 6] - P[q], vy = P[q + 7] - P[q + 1], vz = P[q + 8] - P[q + 2];
+    const n = [uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx], l = Math.hypot(...n) || 1;
+    return [n[0] / l, n[1] / l, n[2] / l];
+  };
+  const centroid = (P, tris) => { const c = [0, 0, 0]; let n = 0; for (const t of tris) for (let k = 0; k < 9; k++) { c[k % 3] += P[t * 9 + k]; if (k % 3 === 0) n++; } return c.map((v) => v / Math.max(1, n)); };
+  const pickOf = (P, tris, at) => ({ at: at || centroid(P, tris), n: normalAt(P, tris[0]) });
+  // the same face on a changed design: the triangle nearest the old tap point that faces the same way, grown to its face
+  const findFace = (P, nb, total, pk) => {
+    let best = -1, bd = Infinity;
+    for (let t = 0; t < P.length / 9; t++) {
+      const n = normalAt(P, t); if (n[0] * pk.n[0] + n[1] * pk.n[1] + n[2] * pk.n[2] < 0.9) continue;
+      const c = centroid(P, [t]), d = Math.hypot(c[0] - pk.at[0], c[1] - pk.at[1], c[2] - pk.at[2]);
+      if (d < bd) { bd = d; best = t; }
+    }
+    return best >= 0 ? regionFrom(P, nb, best, total) : null;
+  };
+  const testWith = async (fs, ls, mat, kgv) => {
+    if (!part) return null;
     setBusy("Testing… 0%"); setError(""); setStrength(null);
+    let r = null;
     try {
-      const r = await job("strength", part.positions, { material, fixed: fixedSets, loads: loadsNow.map((l) => ({ triangles: l.triangles, force: l.force })) },
+      r = await job("strength", part.positions, { material: mat, fixed: fs, loads: ls.map((l) => ({ triangles: l.triangles, force: l.unit.map((u) => u * kgv * 9.81) })) },
         (f) => setBusy("Testing… " + Math.round(f * 100) + "%"));
       setStrength(r);
+      // remembered in this tab, so "Test it again" after a change can set the same test up on the new design
+      const P = part.positions;
+      try {
+        sessionStorage.setItem("rs-strength-last", JSON.stringify({
+          matId: mat.id, kg: kgv,
+          fixed: fs.map((t) => pickOf(P, t, tapAt.current.get(t))),
+          loads: ls.map((l) => ({ ...pickOf(P, l.triangles, l.at), unit: l.unit, dir: l.dir })),
+          result: { words: r.summary && r.summary.words, sf: r.limitSafetyFactor ?? r.safetyFactor, maxStress: r.maxStress, bend: r.maxDisplacement, massG: r.stats && r.stats.massG },
+        }));
+      } catch (e) { /* private mode: no "before" */ }
     } catch (e) { setError("Couldn't test it: " + e.message); }
     setBusy("");
+    return r;
+  };
+  const runTest = () => { setBefore(null); setVioletNote(""); return testWith(fixedSets, loadSets, material, kg); };
+  // ?retest=1: RS Workshop changed the design and sent it back — set the same holds and pushes on it and test again
+  const retested = useRef(false);
+  useEffect(() => {
+    if (!part || retested.current || !/[?&]retest=1/.test(location.search)) return;
+    retested.current = true;
+    let last = null;
+    try { last = JSON.parse(sessionStorage.getItem("rs-strength-last") || "null"); } catch (e) { last = null; }
+    if (!last) return;
+    const P = part.positions, nb = adjacency(P);
+    let total = 0; for (let t = 0; t < P.length / 9; t++) { const q = t * 9;
+      const ux = P[q + 3] - P[q], uy = P[q + 4] - P[q + 1], uz = P[q + 5] - P[q + 2], vx = P[q + 6] - P[q], vy = P[q + 7] - P[q + 1], vz = P[q + 8] - P[q + 2];
+      total += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2; }
+    const fs = last.fixed.map((pk) => { const r = findFace(P, nb, total, pk); if (r) tapAt.current.set(r, pk.at); return r; }).filter(Boolean);
+    const ls = last.loads.map((pk) => { const r = findFace(P, nb, total, pk); return r ? { triangles: r, unit: pk.unit, at: pk.at, dir: pk.dir } : null; }).filter(Boolean);
+    const mat = MATERIALS.find((m) => m.id === last.matId) || MATERIALS[0];
+    setMatId(mat.id); setKg(last.kg); setFixedSets(fs); setLoadSets(ls); setStage("test");
+    if (!fs.length || !ls.length) { setError("I couldn't find the same faces on the new design — tap them again, then Test it."); return; }
+    setTimeout(() => { testWith(fs, ls, mat, last.kg).then(() => setBefore(last.result)); }, 50);
+  }, [part]);
+  // "Ask Violet to make it stronger": the report goes to the RS Workshop tab that opened this one
+  const askViolet = () => {
+    const w = window.opener;
+    if (!w || w.closed || !strength) { setVioletNote("Open your design in RS Workshop and press 🧪 Test there, so Violet can change it."); return; }
+    const P = part.positions;
+    const report = {
+      type: "rs-strength", name: part.name, material: material.name, yieldMPa: material.yieldMPa, kg,
+      words: strength.summary && strength.summary.words, safetyFactor: strength.limitSafetyFactor ?? strength.safetyFactor,
+      maxStress: strength.maxStress, bend: strength.maxDisplacement, weakest: strength.weakest && strength.weakest.at,
+      warnings: strength.warnings || [],
+      holds: fixedSets.map((t) => pickOf(P, t, tapAt.current.get(t))),
+      pushes: loadSets.map((l) => ({ ...pickOf(P, l.triangles, l.at), towards: l.unit.map((u) => Math.round(u * 100) / 100) })),
+    };
+    try { w.postMessage(report, location.origin); w.focus(); } catch (e) { /* closed meanwhile */ }
+    setVioletNote("Sent to Violet — she is answering in the RS Workshop tab. After she builds the change, press 🧪 Test it again there.");
   };
   const o = options && options[pick];
   const saved = hollowed && hollowed.cavityVolume ? Math.round(hollowed.cavityVolume / 100) / 10 : 0;
@@ -408,6 +478,9 @@ export default function App() {
               {busy.startsWith("Testing") && <p className="busy">{busy}</p>}
               {strength && <div className={"result " + (strength.summary && strength.summary.holds ? "holds" : "breaks")}>
                 <p className="big-words">{strength.summary ? strength.summary.words : ""}</p>
+                {before && <p className="compare">Before the change: safety factor <b>{(before.sf || 0).toFixed(1)}</b>, it bent <b>{(before.bend || 0).toFixed(2)} mm</b>.
+                  Now: <b>{(strength.limitSafetyFactor ?? strength.safetyFactor ?? 0).toFixed(1)}</b> and <b>{(strength.maxDisplacement || 0).toFixed(2)} mm</b>
+                  {((strength.limitSafetyFactor ?? strength.safetyFactor) || 0) > (before.sf || 0) * 1.05 ? " — stronger." : ((strength.limitSafetyFactor ?? strength.safetyFactor) || 0) < (before.sf || 0) * 0.95 ? " — weaker than before." : " — about the same."}</p>}
                 <p>Safety factor <b>{(strength.limitSafetyFactor ?? strength.safetyFactor ?? 0).toFixed(1)}</b> · biggest stress <b>{(strength.maxStress || 0).toFixed(1)} MPa</b> of {material.yieldMPa} MPa it can take · it bends <b>{(strength.maxDisplacement || 0).toFixed(2)} mm</b></p>
                 {(strength.warnings || []).map((w, i) => <p key={i} className="warn">{w}</p>)}
                 <label className="row"><input type="checkbox" checked={showBend} onChange={(e) => setShowBend(e.target.checked)} /> Show how it bends (made bigger so you can see it)</label>
@@ -416,6 +489,8 @@ export default function App() {
                   <button className={relColours ? "on" : ""} onClick={() => setRelColours(true)}>Colour: where it's highest</button>
                 </div>
                 <div className="legend"><span>{relColours ? "least" : "relaxed"}</span><i /><span>{relColours ? "most stress" : "near breaking"}</span></div>
+                <button className="violet-btn" onClick={askViolet}>✨ Ask Violet to make it stronger</button>
+                {violetNote && <p className="hint">{violetNote}</p>}
                 <p className="hint">This treats the part as solid plastic. A slicer's usual 15–20 % infill is weaker: for a part that must hold, print it with more walls and more infill.</p>
               </div>}
             </>}

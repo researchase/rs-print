@@ -78,3 +78,7 @@ select { width: 100%; }
 .big-words { font: 500 17px/1.35 "Newsreader", Georgia, serif; }
 .legend { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 6px; }
 .legend i { flex: 1; height: 10px; border-radius: 6px; background: linear-gradient(90deg, hsl(223, 85%, 50%), hsl(120, 85%, 45%), hsl(60, 85%, 50%), hsl(0, 85%, 50%)); }
+
+.compare { background: rgba(255, 255, 255, .6); border-radius: 10px; padding: 8px 10px; }
+.violet-btn { margin: 8px 0 2px; border: 0; border-radius: 999px; padding: 10px 16px; font-weight: 600; cursor: pointer; color: #fff;
+  background: linear-gradient(135deg, #8a6bf0, #3b2a8f); box-shadow: 0 6px 16px rgba(59, 42, 143, .3); }
