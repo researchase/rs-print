@@ -71,3 +71,10 @@ select { width: 100%; }
   .view { order: -1; border-bottom: 1px solid var(--hair); }
   .panel { border-right: 0; overflow: visible; }
 }
+
+/* "Will it hold?" */
+.result.holds { background: #e7f4e8; }
+.result.breaks { background: #fbe6e2; }
+.big-words { font: 500 17px/1.35 "Newsreader", Georgia, serif; }
+.legend { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--muted); margin-top: 6px; }
+.legend i { flex: 1; height: 10px; border-radius: 6px; background: linear-gradient(90deg, hsl(223, 85%, 50%), hsl(120, 85%, 45%), hsl(60, 85%, 50%), hsl(0, 85%, 50%)); }

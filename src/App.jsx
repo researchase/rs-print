@@ -6,6 +6,8 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import Viewport from "three-slicer/viewer";
 import { printerSettings, printerKeys, applyPreset, filamentPresets, resinCatalog } from "three-slicer/settings";
 import Preview3D from "./Preview3D.jsx";
+import TestView from "./TestView.jsx";
+import { MATERIALS } from "./lib/fea.js";
 import { PRINTERS, bedOf } from "./printers.js";
 import { parseStl, toStl, bounds, applyMatrix, volume } from "./lib/mesh.js";
 import * as anycubic from "./lib/anycubic.js";
@@ -73,7 +75,16 @@ export default function App() {
   const [holeCount, setHoleCount] = useState(2);
   const [holeD, setHoleD] = useState(3);
   const [hollowed, setHollowed] = useState(null);       // result of hollow()
-  const [stage, setStage] = useState("prepare");
+  const [stage, setStage] = useState(() => (/[?&]test=1/.test(location.search) ? "test" : "prepare"));
+  // "Will it hold?" — the strength check
+  const [matId, setMatId] = useState("pla");
+  const [tool, setTool] = useState("fix");                 // "fix" | "load"
+  const [fixedSets, setFixedSets] = useState([]);          // [[triangle indices]]
+  const [loadSets, setLoadSets] = useState([]);            // [{triangles, force, at}]
+  const [kg, setKg] = useState(1);
+  const [dir, setDir] = useState("down");                  // "down" (a hanging weight) | "push" (into the face)
+  const [strength, setStrength] = useState(null);
+  const [showBend, setShowBend] = useState(false);
   const [sliced, setSliced] = useState(null);
   const [layers, setLayers] = useState(0);
   const [note, setNote] = useState("");
@@ -136,9 +147,12 @@ export default function App() {
       const pos = parseStl(await f.arrayBuffer());
       if (!pos.length) throw new Error("empty");
       setPart({ name: f.name.replace(/\.stl$/i, ""), positions: pos });
-      setOptions(null); setHollowed(null); setStage("prepare");
+      setOptions(null); setHollowed(null); setStage((st) => (st === "test" ? "test" : "prepare"));
     } catch (e) { setError("That file didn't open. RS Print reads STL files: in RS Workshop, use File › Save as mesh…"); }
   };
+
+  // a new part starts a fresh strength test
+  useEffect(() => { setFixedSets([]); setLoadSets([]); setStrength(null); setShowBend(false); }, [part]);
 
   // orientation choices, whenever the part or the printer changes
   useEffect(() => {
@@ -211,16 +225,8 @@ export default function App() {
     const t = setInterval(() => { key("ArrowUp"); if (++i >= layers) clearInterval(t); }, step);
   };
 
-  // the viewer's own settings changes (debug: what it changes, kept in window.__rsDiff)
-  const vpSet = (u) => setSettings((prev) => {
-    const next = typeof u === "function" ? u(prev) : u;
-    try {
-      const keys = new Set([...Object.keys(prev), ...Object.keys(next)]);
-      const d = [...keys].filter((k) => JSON.stringify(prev[k]) !== JSON.stringify(next[k])).map((k) => k + ": " + JSON.stringify(prev[k]) + " → " + JSON.stringify(next[k]));
-      (window.__rsDiff = window.__rsDiff || []).push(d.join("; ").slice(0, 400));
-    } catch (e) { /* debugging only */ }
-    return next;
-  });
+  // the viewer's own settings changes
+  const vpSet = (u) => setSettings((prev) => (typeof u === "function" ? u(prev) : u));
   // The viewer gets stable props: a re-render with new callbacks made it slice again and again (18 Oct).
   const cb = useRef({});
   cb.current = { onExport, setSliced, setLayers, setError };
@@ -235,6 +241,35 @@ export default function App() {
     const t = setTimeout(() => setSliceTok((n) => n + 1), 600);   // after mount: the mount value is inert
     return () => clearTimeout(t);
   }, [handoff, settings]);
+  const material = MATERIALS.find((m) => m.id === matId) || MATERIALS[0];
+  const onTestPick = useMemo(() => (tris, at) => {
+    setStrength(null);
+    if (tool === "fix") setFixedSets((cur) => [...cur, tris]);
+    else {
+      const N = kg * 9.81;
+      let force = [0, 0, -N];
+      if (dir === "push") {
+        // into the face: against its outward normal (averaged over the picked region)
+        const P = part.positions; let nx = 0, ny = 0, nz = 0;
+        for (const t of tris) { const q = t * 9;
+          const ux = P[q + 3] - P[q], uy = P[q + 4] - P[q + 1], uz = P[q + 5] - P[q + 2], vx = P[q + 6] - P[q], vy = P[q + 7] - P[q + 1], vz = P[q + 8] - P[q + 2];
+          nx += uy * vz - uz * vy; ny += uz * vx - ux * vz; nz += ux * vy - uy * vx; }
+        const l = Math.hypot(nx, ny, nz) || 1;
+        force = [-nx / l * N, -ny / l * N, -nz / l * N];
+      }
+      setLoadSets((cur) => [...cur, { triangles: tris, force, at, kg }]);
+    }
+  }, [tool, kg, dir, part]);
+  const runTest = async () => {
+    if (!part) return;
+    setBusy("Testing… 0%"); setError(""); setStrength(null);
+    try {
+      const r = await job("strength", part.positions, { material, fixed: fixedSets, loads: loadSets.map((l) => ({ triangles: l.triangles, force: l.force })) },
+        (f) => setBusy("Testing… " + Math.round(f * 100) + "%"));
+      setStrength(r);
+    } catch (e) { setError("Couldn't test it: " + e.message); }
+    setBusy("");
+  };
   const o = options && options[pick];
   const saved = hollowed && hollowed.cavityVolume ? Math.round(hollowed.cavityVolume / 100) / 10 : 0;
 
@@ -244,6 +279,8 @@ export default function App() {
         <a className="brand" href="/learn/workshop/" title="Back to RS Workshop"><i className="tri" /><b>RS</b> Print</a>
         {stage === "slice" && <button onClick={() => setStage("prepare")}>← Prepare</button>}
         {stage === "slice" && sliced && <button className="gold" onClick={watch}>▶ Watch it build</button>}
+        {stage === "prepare" && part && <button onClick={() => setStage("test")}>🧪 Will it hold?</button>}
+        {stage === "test" && <button onClick={() => setStage("prepare")}>← Print it</button>}
         <span className="grow" />
         <span className="who">{printer.name}</span>
       </header>
@@ -255,7 +292,6 @@ export default function App() {
             {part ? <p className="partname">{part.name} {part.fromWorkshop && <small>from RS Workshop</small>}</p>
                   : <p>Open an STL file, or press <b>Print</b> in RS Workshop to bring your design here.</p>}
             <button onClick={() => fileInput.current.click()}>{part ? "Open another file" : "Open an STL file"}</button>
-            <input ref={fileInput} type="file" accept=".stl,model/stl" hidden onChange={(e) => openFile(e.target.files[0])} />
 
             <h2>2 · Your printer</h2>
             <div className="techs">
@@ -309,6 +345,53 @@ export default function App() {
           <section className="view">
             <Preview3D positions={prepared} bed={bed} tech={tech} holes={tech === "sla" && hollowOn && hollowed ? hollowed.holes : []} />
             {o && <p className="caption">{o.label}{o.metrics && o.metrics.height ? " · " + Math.round(o.metrics.height) + " mm tall" : ""}{prepared ? " · " + Math.round(volume(prepared) / 100) / 10 + " cm³" : ""}</p>}
+          </section>
+        </main>
+      )}
+
+      <input ref={fileInput} type="file" accept=".stl,model/stl" hidden onChange={(e) => openFile(e.target.files[0])} />
+      {stage === "test" && (
+        <main className="prep">
+          <section className="panel">
+            <h2>Will it hold?</h2>
+            {!part && <>
+              <p>Open a part to test: press <b>🧪 Test</b> in RS Workshop, or open an STL file.</p>
+              <button className="gold" onClick={() => fileInput.current && fileInput.current.click()}>Open an STL…</button>
+            </>}
+            {part && <>
+              <p className="hint">{part.name}, tested the way it was designed (z up). Tap faces on the part.</p>
+              <h2>1 · What is it made of?</h2>
+              <select value={matId} onChange={(e) => { setMatId(e.target.value); setStrength(null); }}>
+                {MATERIALS.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
+              </select>
+              <h2>2 · What holds it still?</h2>
+              <button className={"choice" + (tool === "fix" ? " on" : "")} onClick={() => setTool("fix")}>
+                <b>🟩 Hold still</b><span>Tap the faces that are screwed or clamped (screw holes, the back that sits on a wall).</span></button>
+              <p className="hint">{fixedSets.length ? fixedSets.length + " face(s) held." : "Nothing held yet."} {fixedSets.length > 0 && <a href="#" onClick={(e) => { e.preventDefault(); setFixedSets([]); setStrength(null); }}>Clear</a>}</p>
+              <h2>3 · What pushes on it?</h2>
+              <label className="row">Weight <input type="range" min="0.1" max="20" step="0.1" value={kg} onChange={(e) => setKg(+e.target.value)} /> {kg} kg</label>
+              <div className="techs">
+                <button className={dir === "down" ? "on" : ""} onClick={() => setDir("down")}>Hangs down</button>
+                <button className={dir === "push" ? "on" : ""} onClick={() => setDir("push")}>Pushes on the face</button>
+              </div>
+              <button className={"choice" + (tool === "load" ? " on" : "")} onClick={() => setTool("load")}>
+                <b>🟧 Push here</b><span>Tap where the weight or push acts ({Math.round(kg * 9.81 * 10) / 10} N).</span></button>
+              <p className="hint">{loadSets.length ? loadSets.map((l) => l.kg + " kg").join(", ") : "No load yet."} {loadSets.length > 0 && <a href="#" onClick={(e) => { e.preventDefault(); setLoadSets([]); setStrength(null); }}>Clear</a>}</p>
+              <button className="gold big" disabled={!fixedSets.length || !loadSets.length || !!busy} onClick={runTest}>Test it</button>
+              {busy.startsWith("Testing") && <p className="busy">{busy}</p>}
+              {strength && <div className={"result " + (strength.summary && strength.summary.holds ? "holds" : "breaks")}>
+                <p className="big-words">{strength.summary ? strength.summary.words : ""}</p>
+                <p>Safety factor <b>{(strength.safetyFactor || 0).toFixed(1)}</b> · biggest stress <b>{(strength.maxStress || 0).toFixed(1)} MPa</b> of {material.yieldMPa} MPa it can take · it bends <b>{(strength.maxDisplacement || 0).toFixed(2)} mm</b></p>
+                {(strength.warnings || []).map((w, i) => <p key={i} className="warn">{w}</p>)}
+                <label className="row"><input type="checkbox" checked={showBend} onChange={(e) => setShowBend(e.target.checked)} /> Show how it bends (made bigger so you can see it)</label>
+                <div className="legend"><span>relaxed</span><i /><span>near breaking</span></div>
+              </div>}
+            </>}
+            {error && <p className="warn">{error}</p>}
+          </section>
+          <section className="view">
+            {part && <TestView positions={part.positions} fixed={fixedSets} loads={loadSets} mode={tool} onPick={onTestPick}
+              result={strength} bend={showBend} yieldMPa={material.yieldMPa} />}
           </section>
         </main>
       )}
