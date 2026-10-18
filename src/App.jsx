@@ -64,7 +64,21 @@ function download(bytes, filename, type = "application/octet-stream") {
 
 export default function App() {
   const [part, setPart] = useState(null);              // {name, positions}
-  const [printerId, setPrinterId] = useState("photon-mono-2");
+  const [printerId, setPrinterId] = useState(() => {
+    const q = (location.search.match(/[?&]tech=(fdm|sla|filament|resin)/) || [])[1];
+    if (q) return /fdm|filament/.test(q) ? "rs-diy" : "photon-mono-2";
+    try { const last = localStorage.getItem("rs-print-printer"); if (last && PRINTERS.some((x) => x.id === last)) return last; } catch (e) { /* private mode */ }
+    return "photon-mono-2";
+  });
+  useEffect(() => { try { localStorage.setItem("rs-print-printer", printerId); } catch (e) { /* private mode */ } }, [printerId]);
+  // the viewer's export button (vite.config.js rsViewerLabels): the file this printer really takes
+  {
+    const pr = PRINTERS.find((x) => x.id === printerId);
+    const ext = pr && pr.anycubic && anycubic.ANYCUBIC_PRINTERS ? (anycubic.ANYCUBIC_PRINTERS.find((a) => a.id === pr.anycubic) || {}).ext : null;
+    globalThis.__rsSl1Label = ext ? "Export ." + ext : "Export .sl1";
+    globalThis.__rsSl1Save = ext ? "Save ." + ext : "Save .sl1";
+    globalThis.__rsPlainGcode = !(pr && /bambu/i.test(pr.base || ""));
+  }
   const [custom, setCustom] = useState({ w: 200, d: 200, h: 200 });
   const [settings, setSettings] = useState(() => settingsFor(PRINTERS.find((p) => p.id === "photon-mono-2"), { w: 200, d: 200, h: 200 }));
   const [options, setOptions] = useState(null);        // orientation choices
@@ -123,7 +137,8 @@ export default function App() {
     } else {
       const resins = Array.isArray(resinCatalog) ? resinCatalog : [];
       const bundle = /prusa/i.test(printer.base) ? "PrusaResearchSLA" : "AnycubicSLA";
-      const r = resins.find((x) => x.bundle === bundle && /grey|gray|standard/i.test(x.name)) || resins.find((x) => x.bundle === bundle);
+      const r = resins.find((x) => x.bundle === bundle && /grey|gray/i.test(x.name)) || resins.find((x) => x.bundle === bundle && /standard/i.test(x.name))
+        || resins.find((x) => x.bundle === bundle);
       if (r) setSettings((cur) => ({ ...cur, exposure_time: r.exposure_time, initial_exposure_time: r.initial_exposure_time, layer_height: r.layerHeight || 0.05 }));
     }
     setOptions(null); setHollowed(null);
@@ -163,7 +178,9 @@ export default function App() {
     if (!part) return;
     let live = true;
     setBusy("Finding the best way up…");
-    job("orient", part.positions, { tech, bed, count: 3 })
+    // filament: keep 3 mm clear each side for the skirt and the slicer's margin, or the slicer refuses the G-code
+    const fitBed = tech === "fdm" ? { ...bed, w: Math.max(10, bed.w - 6), d: Math.max(10, bed.d - 6) } : bed;
+    job("orient", part.positions, { tech, bed: fitBed, count: 3 })
       .then((r) => { if (live) { setOptions(r); setPick(0); setHollowed(null); } })
       .catch((e) => live && setError("Couldn't work out the orientation: " + e.message))
       .finally(() => live && setBusy(""));

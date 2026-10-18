@@ -44,6 +44,13 @@ export function bestOrientations(positions, opts = {}) {
   const G = prepare(pos);
   if (G.S <= 0) return [];
   const cfg = { tech, bed, sinC: Math.sin(crit * DEG), lift: tech === "sla" ? SLA_LIFT : 0 };
+  // the part's longest straight length (its farthest pair of points, from the vertices; good enough to say
+  // "too long to lie flat" when it only fits turned on the diagonal or tilted up)
+  let partLen = 0;
+  { let mx = [Infinity, Infinity, Infinity], Mx = [-Infinity, -Infinity, -Infinity];
+    for (let i = 0; i < pos.length; i += 3) for (let k = 0; k < 3; k++) { mx[k] = Math.min(mx[k], pos[i + k]); Mx[k] = Math.max(Mx[k], pos[i + k]); }
+    partLen = Math.max(Mx[0] - mx[0], Mx[1] - mx[1], Mx[2] - mx[2]); }
+  cfg.partLen = partLen;
 
   // ---- candidates ---------------------------------------------------------------------------------------------
   const cands = [];
@@ -715,6 +722,9 @@ function labelOf(p, G, cfg) {
 function fdmReasons(p, G, cfg, minH, n) {
   const m = p.m, out = [];
   if (!p.fits) out.push("Too big for this printer when turned this way");
+  if (p.fits && cfg.partLen > Math.max(cfg.bed.w, cfg.bed.d) + 0.5)
+    out.push("Too long to lie flat on this bed, so it is turned to fit — or split it into two parts");
+
   const supRel = m.supV / Math.max(G.vol, G.Aref * 0.5);
   if (m.supA < Math.max(5, 0.005 * G.S)) out.push("Needs no supports — nothing hangs in the air");
   else if (supRel < 0.15) out.push("Needs only a little support");
@@ -736,6 +746,9 @@ function fdmReasons(p, G, cfg, minH, n) {
 function slaReasons(p, G, cfg, minH, n) {
   const m = p.m, out = [];
   if (!p.fits) out.push("Too big for this printer when turned this way");
+  if (p.fits && cfg.partLen > Math.max(cfg.bed.w, cfg.bed.d) + 0.5)
+    out.push("Too long to lie flat on this bed, so it is turned to fit — or split it into two parts");
+
   if (m.flatArea > 0.25 * G.Aref) out.push("A big flat face is made in a single layer — it can stick to the screen like a suction cup");
   else if (G.tiltKind === "face" && m.tilt > 5) out.push("Tilted, so no layer is one big flat sheet — each one peels off the screen gently");
   if (m.maxSection < 0.35 * G.Aref) out.push("Small layers all the way up — less pull on every lift");
