@@ -85,6 +85,10 @@ export default function App() {
   const [dir, setDir] = useState("down");                  // "down" (a hanging weight) | "push" (into the face)
   const [strength, setStrength] = useState(null);
   const [showBend, setShowBend] = useState(false);
+  const [relColours, setRelColours] = useState(false);
+  const viewRef = useRef(null);
+  // on a phone the part sits above the steps: after choosing what a tap does, bring the part back into view
+  const chooseTool = (t) => { setTool(t); if (window.innerWidth < 720 && viewRef.current) viewRef.current.scrollIntoView({ behavior: "smooth", block: "start" }); };
   const [sliced, setSliced] = useState(null);
   const [layers, setLayers] = useState(0);
   const [note, setNote] = useState("");
@@ -242,29 +246,33 @@ export default function App() {
     return () => clearTimeout(t);
   }, [handoff, settings]);
   const material = MATERIALS.find((m) => m.id === matId) || MATERIALS[0];
+  // Tapping a face that is already held / pushed takes it off again (no doubled loads). Each push keeps its own
+  // direction; the weight slider sets every push's weight, so moving it after tapping still counts.
   const onTestPick = useMemo(() => (tris, at) => {
     setStrength(null);
-    if (tool === "fix") setFixedSets((cur) => [...cur, tris]);
-    else {
-      const N = kg * 9.81;
-      let force = [0, 0, -N];
-      if (dir === "push") {
-        // into the face: against its outward normal (averaged over the picked region)
-        const P = part.positions; let nx = 0, ny = 0, nz = 0;
-        for (const t of tris) { const q = t * 9;
-          const ux = P[q + 3] - P[q], uy = P[q + 4] - P[q + 1], uz = P[q + 5] - P[q + 2], vx = P[q + 6] - P[q], vy = P[q + 7] - P[q + 1], vz = P[q + 8] - P[q + 2];
-          nx += uy * vz - uz * vy; ny += uz * vx - ux * vz; nz += ux * vy - uy * vx; }
-        const l = Math.hypot(nx, ny, nz) || 1;
-        force = [-nx / l * N, -ny / l * N, -nz / l * N];
-      }
-      setLoadSets((cur) => [...cur, { triangles: tris, force, at, kg }]);
+    const same = (set) => set.length && tris.length && set.includes(tris[0]);
+    if (tool === "fix") {
+      setFixedSets((cur) => (cur.some(same) ? cur.filter((x) => !same(x)) : [...cur, tris]));
+      return;
     }
-  }, [tool, kg, dir, part]);
+    let unit = [0, 0, -1];
+    if (dir === "push") {
+      // into the face: against its outward normal (averaged over the picked region)
+      const P = part.positions; let nx = 0, ny = 0, nz = 0;
+      for (const t of tris) { const q = t * 9;
+        const ux = P[q + 3] - P[q], uy = P[q + 4] - P[q + 1], uz = P[q + 5] - P[q + 2], vx = P[q + 6] - P[q], vy = P[q + 7] - P[q + 1], vz = P[q + 8] - P[q + 2];
+        nx += uy * vz - uz * vy; ny += uz * vx - ux * vz; nz += ux * vy - uy * vx; }
+      const l = Math.hypot(nx, ny, nz) || 1;
+      unit = [-nx / l, -ny / l, -nz / l];
+    }
+    setLoadSets((cur) => (cur.some((l) => same(l.triangles)) ? cur.filter((l) => !same(l.triangles)) : [...cur, { triangles: tris, unit, at, dir }]));
+  }, [tool, dir, part]);
+  const loadsNow = useMemo(() => loadSets.map((l) => ({ ...l, force: l.unit.map((u) => u * kg * 9.81) })), [loadSets, kg]);
   const runTest = async () => {
     if (!part) return;
     setBusy("Testing… 0%"); setError(""); setStrength(null);
     try {
-      const r = await job("strength", part.positions, { material, fixed: fixedSets, loads: loadSets.map((l) => ({ triangles: l.triangles, force: l.force })) },
+      const r = await job("strength", part.positions, { material, fixed: fixedSets, loads: loadsNow.map((l) => ({ triangles: l.triangles, force: l.force })) },
         (f) => setBusy("Testing… " + Math.round(f * 100) + "%"));
       setStrength(r);
     } catch (e) { setError("Couldn't test it: " + e.message); }
@@ -365,33 +373,40 @@ export default function App() {
                 {MATERIALS.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}
               </select>
               <h2>2 · What holds it still?</h2>
-              <button className={"choice" + (tool === "fix" ? " on" : "")} onClick={() => setTool("fix")}>
+              <button className={"choice" + (tool === "fix" ? " on" : "")} onClick={() => chooseTool("fix")}>
                 <b>🟩 Hold still</b><span>Tap the faces that are screwed or clamped (screw holes, the back that sits on a wall).</span></button>
-              <p className="hint">{fixedSets.length ? fixedSets.length + " face(s) held." : "Nothing held yet."} {fixedSets.length > 0 && <a href="#" onClick={(e) => { e.preventDefault(); setFixedSets([]); setStrength(null); }}>Clear</a>}</p>
+              <p className="hint">{fixedSets.length ? fixedSets.length + (fixedSets.length === 1 ? " face held." : " faces held.") + " Tap a face again to let it go." : "Nothing held yet."} {fixedSets.length > 0 && <a href="#" onClick={(e) => { e.preventDefault(); setFixedSets([]); setStrength(null); }}>Clear</a>}</p>
               <h2>3 · What pushes on it?</h2>
-              <label className="row">Weight <input type="range" min="0.1" max="20" step="0.1" value={kg} onChange={(e) => setKg(+e.target.value)} /> {kg} kg</label>
+              <label className="row">Weight <input type="range" min="0.1" max="20" step="0.1" value={kg} onChange={(e) => { setKg(+e.target.value); setStrength(null); }} /> {kg} kg</label>
               <div className="techs">
                 <button className={dir === "down" ? "on" : ""} onClick={() => setDir("down")}>Hangs down</button>
                 <button className={dir === "push" ? "on" : ""} onClick={() => setDir("push")}>Pushes on the face</button>
               </div>
-              <button className={"choice" + (tool === "load" ? " on" : "")} onClick={() => setTool("load")}>
+              <p className="hint">{dir === "down" ? "Hangs down pulls toward the workshop's floor (down the z axis). Drew your part lying on its side? Use Pushes on the face."
+                : "Pushes straight into the face you tap, like a finger pressing on it."}</p>
+              <button className={"choice" + (tool === "load" ? " on" : "")} onClick={() => chooseTool("load")}>
                 <b>🟧 Push here</b><span>Tap where the weight or push acts ({Math.round(kg * 9.81 * 10) / 10} N).</span></button>
-              <p className="hint">{loadSets.length ? loadSets.map((l) => l.kg + " kg").join(", ") : "No load yet."} {loadSets.length > 0 && <a href="#" onClick={(e) => { e.preventDefault(); setLoadSets([]); setStrength(null); }}>Clear</a>}</p>
+              <p className="hint">{loadSets.length ? loadSets.length + (loadSets.length === 1 ? " push of " : " pushes, each ") + kg + " kg. Tap a face again to take it off." : "No load yet."} {loadSets.length > 0 && <a href="#" onClick={(e) => { e.preventDefault(); setLoadSets([]); setStrength(null); }}>Clear</a>}</p>
               <button className="gold big" disabled={!fixedSets.length || !loadSets.length || !!busy} onClick={runTest}>Test it</button>
               {busy.startsWith("Testing") && <p className="busy">{busy}</p>}
               {strength && <div className={"result " + (strength.summary && strength.summary.holds ? "holds" : "breaks")}>
                 <p className="big-words">{strength.summary ? strength.summary.words : ""}</p>
-                <p>Safety factor <b>{(strength.safetyFactor || 0).toFixed(1)}</b> · biggest stress <b>{(strength.maxStress || 0).toFixed(1)} MPa</b> of {material.yieldMPa} MPa it can take · it bends <b>{(strength.maxDisplacement || 0).toFixed(2)} mm</b></p>
+                <p>Safety factor <b>{(strength.limitSafetyFactor ?? strength.safetyFactor ?? 0).toFixed(1)}</b> · biggest stress <b>{(strength.maxStress || 0).toFixed(1)} MPa</b> of {material.yieldMPa} MPa it can take · it bends <b>{(strength.maxDisplacement || 0).toFixed(2)} mm</b></p>
                 {(strength.warnings || []).map((w, i) => <p key={i} className="warn">{w}</p>)}
                 <label className="row"><input type="checkbox" checked={showBend} onChange={(e) => setShowBend(e.target.checked)} /> Show how it bends (made bigger so you can see it)</label>
-                <div className="legend"><span>relaxed</span><i /><span>near breaking</span></div>
+                <div className="techs">
+                  <button className={!relColours ? "on" : ""} onClick={() => setRelColours(false)}>Colour: how near breaking</button>
+                  <button className={relColours ? "on" : ""} onClick={() => setRelColours(true)}>Colour: where it's highest</button>
+                </div>
+                <div className="legend"><span>{relColours ? "least" : "relaxed"}</span><i /><span>{relColours ? "most stress" : "near breaking"}</span></div>
+                <p className="hint">This treats the part as solid plastic. A slicer's usual 15–20 % infill is weaker: for a part that must hold, print it with more walls and more infill.</p>
               </div>}
             </>}
             {error && <p className="warn">{error}</p>}
           </section>
-          <section className="view">
-            {part && <TestView positions={part.positions} fixed={fixedSets} loads={loadSets} mode={tool} onPick={onTestPick}
-              result={strength} bend={showBend} yieldMPa={material.yieldMPa} />}
+          <section className="view" ref={viewRef}>
+            {part && <TestView positions={part.positions} fixed={fixedSets} loads={loadsNow} mode={tool} onPick={onTestPick}
+              result={strength} bend={showBend} yieldMPa={material.yieldMPa} relative={relColours} />}
           </section>
         </main>
       )}

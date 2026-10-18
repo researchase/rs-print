@@ -31,9 +31,32 @@ function normalOf(pos, t) {
   return [n[0] / l, n[1] / l, n[2] / l];
 }
 
-/** The face region around triangle t: neighbours whose normals bend less than ~12° from the one before them
- *  (a flat face, or a smooth curved one like the inside of a hole), at most 20k triangles. */
-export function regionFrom(pos, nb, t) {
+function areaOf(pos, t) {
+  const p = t * 9;
+  const ux = pos[p + 3] - pos[p], uy = pos[p + 4] - pos[p + 1], uz = pos[p + 5] - pos[p + 2];
+  const vx = pos[p + 6] - pos[p], vy = pos[p + 7] - pos[p + 1], vz = pos[p + 8] - pos[p + 2];
+  return Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2;
+}
+
+/** The face region around triangle t. A tap on a real flat face picks just that flat face (the triangles lying in its
+ *  plane, joined to it) — so it doesn't run on over a fillet into the next face. A tap on a curved surface (a facet of
+ *  a hole, a boss, a fillet) picks the smooth surface: neighbours whose normals bend less than ~12° from the one
+ *  before them. At most 20k triangles. */
+export function regionFrom(pos, nb, t, totalArea) {
+  const n0 = normalOf(pos, t);
+  const flat = [t], fseen = new Set([t]), fq = [t];
+  let flatArea = areaOf(pos, t);
+  while (fq.length && flat.length < 20000) {
+    const a = fq.shift();
+    for (const b of nb[a]) {
+      if (fseen.has(b)) continue;
+      const nn = normalOf(pos, b);
+      if (n0[0] * nn[0] + n0[1] * nn[1] + n0[2] * nn[2] > 0.9995) { fseen.add(b); flat.push(b); fq.push(b); flatArea += areaOf(pos, b); }
+    }
+  }
+  // a real face: more than one quad's worth of triangles, or a good share of the part's surface (a facet strip of a
+  // curved surface is one long thin quad: 2 triangles, a tiny share)
+  if (flat.length > 2 || (totalArea > 0 && flatArea > 0.03 * totalArea)) return flat;
   const seen = new Set([t]), out = [t], q = [t];
   while (q.length && out.length < 20000) {
     const a = q.shift(), na = normalOf(pos, a);
@@ -54,7 +77,7 @@ function stressColour(s, yieldMPa) {
   return c;
 }
 
-export default function TestView({ positions, fixed = [], loads = [], mode, onPick, result, bend = false, yieldMPa = 50 }) {
+export default function TestView({ positions, fixed = [], loads = [], mode, onPick, result, bend = false, yieldMPa = 50, relative = false }) {
   const host = useRef(null), view = useRef(null), nbRef = useRef(null);
 
   useEffect(() => {
@@ -83,37 +106,57 @@ export default function TestView({ positions, fixed = [], loads = [], mode, onPi
       ndc.set(((e.clientX - r.left) / r.width) * 2 - 1, -((e.clientY - r.top) / r.height) * 2 + 1);
       ray.setFromCamera(ndc, camera);
       const hit = ray.intersectObject(v.mesh)[0];
-      if (hit && hit.faceIndex != null) v.onPick(regionFrom(v.positions, nbRef.current, hit.faceIndex), [hit.point.x, hit.point.y, hit.point.z]);
+      if (hit && hit.faceIndex != null) v.onPick(regionFrom(v.positions, nbRef.current, hit.faceIndex, nbRef.total), [hit.point.x, hit.point.y, hit.point.z]);
     });
     view.current = { scene, camera, controls, group, renderer };
     return () => { cancelAnimationFrame(raf); ro.disconnect(); controls.dispose(); renderer.dispose(); el.removeChild(renderer.domElement); };
   }, []);
 
-  useEffect(() => { if (positions) nbRef.current = adjacency(positions); }, [positions]);
+  useEffect(() => {
+    if (!positions) return;
+    nbRef.current = adjacency(positions);
+    let A = 0; for (let t = 0; t < positions.length / 9; t++) A += areaOf(positions, t);
+    nbRef.total = A;
+  }, [positions]);
 
   useEffect(() => {
     const v = view.current;
     if (!v || !positions) return;
     v.onPick = onPick; v.mode = mode; v.positions = positions;
     v.group.clear();
-    const n = positions.length / 9;
-    const pos = new Float32Array(positions);
+    // after a test, the solver's finer copy of the mesh carries the colours (and the bend)
+    const disp = result && result.display && result.display.positions && result.display.positions.length ? result.display : null;
+    const src = disp ? disp.positions : positions;
+    const vStress = disp ? disp.stress : result && result.vertexStress;
+    const vDisp = disp ? disp.displacement : result && result.vertexDisplacement;
+    const n = src.length / 9;
+    const pos = new Float32Array(src);
     // bent preview: displacement exaggerated so the biggest bend shows as ~8% of the part's size
     const b = bounds(positions), size = Math.max(...b.size);
-    if (bend && result && result.vertexDisplacement && result.maxDisplacement > 0) {
+    if (bend && result && vDisp && result.maxDisplacement > 0) {
       const k = (size * 0.08) / result.maxDisplacement;
-      for (let i = 0; i < pos.length; i++) pos[i] += result.vertexDisplacement[i] * k;
+      for (let i = 0; i < pos.length; i++) pos[i] += vDisp[i] * k;
     }
     const geo = new THREE.BufferGeometry();
     geo.setAttribute("position", new THREE.BufferAttribute(pos, 3));
+    // "where it's highest": the most stressed spot on the surface shows red
+    let scale = yieldMPa;
+    // (the 98th percentile, not the very top: the edge of a held face carries a few sharp spikes that would leave
+    // everything else blue)
+    if (relative && vStress && vStress.length) {
+      const sorted = Float32Array.from(vStress).sort();
+      scale = Math.max(1e-6, sorted[Math.floor(0.98 * (sorted.length - 1))]);
+    }
     const col = new Float32Array(n * 9);
     const tag = new Uint8Array(n);
-    fixed.forEach((set) => set.forEach((t) => (tag[t] = 1)));
-    loads.forEach((l) => l.triangles.forEach((t) => (tag[t] = 2)));
+    if (!disp) {     // the picked faces index the original triangles
+      fixed.forEach((set) => set.forEach((t) => (tag[t] = 1)));
+      loads.forEach((l) => l.triangles.forEach((t) => (tag[t] = 2)));
+    }
     const base = new THREE.Color(0xc7b79f), green = new THREE.Color(0x3fa34d), orange = new THREE.Color(0xe08a1e);
     for (let t = 0; t < n; t++) for (let k = 0; k < 3; k++) {
       let c = base;
-      if (result && result.vertexStress) c = stressColour(result.vertexStress[t * 3 + k], yieldMPa);
+      if (vStress) c = stressColour(vStress[t * 3 + k], scale);
       else if (tag[t] === 1) c = green; else if (tag[t] === 2) c = orange;   // after a test the stress colours show everywhere
       col[t * 9 + k * 3] = c.r; col[t * 9 + k * 3 + 1] = c.g; col[t * 9 + k * 3 + 2] = c.b;
     }
@@ -121,6 +164,12 @@ export default function TestView({ positions, fixed = [], loads = [], mode, onPi
     geo.computeVertexNormals();
     const mesh = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.6, side: THREE.DoubleSide }));
     v.group.add(mesh); v.mesh = mesh;
+    if (disp) {     // taps still pick faces of the original mesh: an invisible copy of it for the raycast
+      const pg = new THREE.BufferGeometry();
+      pg.setAttribute("position", new THREE.BufferAttribute(new Float32Array(positions), 3));
+      const pm = new THREE.Mesh(pg, new THREE.MeshBasicMaterial({ visible: false, side: THREE.DoubleSide }));
+      v.group.add(pm); v.mesh = pm;
+    }
     // force arrows at each load region's centre
     loads.forEach((l) => {
       if (!l.at) return;
@@ -134,13 +183,18 @@ export default function TestView({ positions, fixed = [], loads = [], mode, onPi
       const m = new THREE.Mesh(new THREE.SphereGeometry(size * 0.025, 16, 12), new THREE.MeshBasicMaterial({ color: 0xd11f1f }));
       m.position.set(...result.weakest.at); v.group.add(m);
     }
-    if (!v.framed) {
+    if (v.framed !== positions) {     // fit the whole part (its bounding sphere) in view, whatever the screen's shape
       const c = [(b.min[0] + b.max[0]) / 2, (b.min[1] + b.max[1]) / 2, (b.min[2] + b.max[2]) / 2];
+      const r = 0.5 * Math.hypot(...b.size) || 10;
+      const vf = (v.camera.fov * Math.PI) / 180, hf = 2 * Math.atan(Math.tan(vf / 2) * v.camera.aspect);
+      const dist = (r / Math.sin(Math.min(vf, hf) / 2)) * 1.1;
+      const d = [1.2, -1.5, 1.0], l = Math.hypot(...d);
       v.controls.target.set(...c);
-      v.camera.position.set(c[0] + size * 1.2, c[1] - size * 1.5, c[2] + size * 1.0);
-      v.framed = true;
+      v.camera.position.set(c[0] + (d[0] / l) * dist, c[1] + (d[1] / l) * dist, c[2] + (d[2] / l) * dist);
+      v.camera.near = Math.max(0.05, dist / 200); v.camera.far = dist * 20; v.camera.updateProjectionMatrix();
+      v.framed = positions;
     }
-  }, [positions, fixed, loads, mode, onPick, result, bend, yieldMPa]);
+  }, [positions, fixed, loads, mode, onPick, result, bend, yieldMPa, relative]);
 
   return <div className="preview3d" ref={host} />;
 }

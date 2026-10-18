@@ -21,7 +21,7 @@ self.onmessage = async (e) => {
       self.postMessage({ id, ok: true, result: out }, [out.bytes.buffer]);
     } else if (type === "strength") {
       // "Will it hold?": linear static FEA on a voxel grid (fea.js)
-      const result = solveStrength(positions, { ...opts, onProgress: (f) => self.postMessage({ id, progress: f }) });
+      const result = solveStrength(positions, { refine: true, ...opts, onProgress: (f) => self.postMessage({ id, progress: f }) });
       self.postMessage({ id, ok: true, result });
     } else {
       self.postMessage({ id, ok: false, error: "unknown job " + type });

@@ -624,6 +624,41 @@ function emptyResult(g, frac, words, warnings, stats, nv) {
 // ---------------------------------------------------------------------------------------------- the check
 
 /** See CONTRACTS-style description at the top of this file. */
+/** Split each triangle into 4^k smaller ones (midpoints) until its longest edge is under `maxEdge`, at most
+ *  `maxTris` triangles in all (the split level is lowered until it fits). For display only: neighbours split to
+ *  different levels leave T-junctions, harmless on the flat faces of the undeformed part. */
+export function refineMesh(pos, maxEdge, maxTris = 300000) {
+  const n = (pos.length / 9) | 0, lv = new Uint8Array(n);
+  let total = 0;
+  for (let t = 0; t < n; t++) {
+    const p = t * 9;
+    const e = Math.max(Math.hypot(pos[p + 3] - pos[p], pos[p + 4] - pos[p + 1], pos[p + 5] - pos[p + 2]),
+      Math.hypot(pos[p + 6] - pos[p + 3], pos[p + 7] - pos[p + 4], pos[p + 8] - pos[p + 5]),
+      Math.hypot(pos[p] - pos[p + 6], pos[p + 1] - pos[p + 7], pos[p + 2] - pos[p + 8]));
+    lv[t] = Math.min(6, Math.max(0, Math.ceil(Math.log2(e / maxEdge))));
+    total += 4 ** lv[t];
+  }
+  while (total > maxTris) {
+    let top = 0; for (let t = 0; t < n; t++) top = Math.max(top, lv[t]);
+    if (!top) break;
+    total = 0;
+    for (let t = 0; t < n; t++) { if (lv[t] === top) lv[t]--; total += 4 ** lv[t]; }
+  }
+  const out = new Float32Array(total * 9);
+  let o = 0;
+  const put = (a, b, c, k) => {
+    if (k === 0) { out.set(a, o); out.set(b, o + 3); out.set(c, o + 6); o += 9; return; }
+    const ab = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2, (a[2] + b[2]) / 2], bc = [(b[0] + c[0]) / 2, (b[1] + c[1]) / 2, (b[2] + c[2]) / 2],
+      ca = [(c[0] + a[0]) / 2, (c[1] + a[1]) / 2, (c[2] + a[2]) / 2];
+    put(a, ab, ca, k - 1); put(ab, b, bc, k - 1); put(ca, bc, c, k - 1); put(ab, bc, ca, k - 1);
+  };
+  for (let t = 0; t < n; t++) {
+    const p = t * 9;
+    put([pos[p], pos[p + 1], pos[p + 2]], [pos[p + 3], pos[p + 4], pos[p + 5]], [pos[p + 6], pos[p + 7], pos[p + 8]], lv[t]);
+  }
+  return out;
+}
+
 export function solveStrength(positions, opts = {}) {
   const T0 = now();
   const material = opts.material || MATERIALS[0];
@@ -892,9 +927,9 @@ export function solveStrength(positions, opts = {}) {
   let layerSafetyFactor = Infinity;
   if (material.fdm && material.fdmLayerFactor && szEl[wqz] > 0) layerSafetyFactor = (Y * material.fdmLayerFactor) / szEl[wqz];
   const limitSF = Math.min(safetyFactor, layerSafetyFactor);
-  if (material.fdm && material.fdmLayerFactor && layerSafetyFactor < safetyFactor * 1.5 && szEl[wqz] > 0.25 * maxStress)
-    warnings.push(`Here the load pulls the printed layers apart. FDM prints are weaker between layers (about ${Math.round(material.fdmLayerFactor * 100)} % as strong), so this was counted.` +
-      (layerSafetyFactor < safetyFactor ? " Printing it lying another way could make it stronger." : ""));
+  // only when the layers are what limits it (the number the words use) — otherwise the warning confuses
+  if (material.fdm && material.fdmLayerFactor && layerSafetyFactor < safetyFactor && szEl[wqz] > 0.25 * maxStress)
+    warnings.push(`Here the load pulls the printed layers apart. FDM prints are weaker between layers (about ${Math.round(material.fdmLayerFactor * 100)} % as strong), so this was counted. Printing it lying another way could make it stronger.`);
 
   // outputs on the grid
   const solid = new Uint8Array(N), voxelIndex = Int32Array.from(cells), vonMisesOut = new Float32Array(nAll);
@@ -911,9 +946,11 @@ export function solveStrength(positions, opts = {}) {
   }
 
   // per input vertex: stress from the voxels around it, displacement from the nodes around it
+  const sampleVertices = (P) => {
+  const nv = (P.length / 3) | 0;
   const vertexStress = new Float32Array(nv), vertexDisplacement = new Float32Array(nv * 3);
   for (let vi = 0; vi < nv; vi++) {
-    const x = positions[vi * 3], y = positions[vi * 3 + 1], zz = positions[vi * 3 + 2];
+    const x = P[vi * 3], y = P[vi * 3 + 1], zz = P[vi * 3 + 2];
     // voxel-centred trilinear over solved voxels
     const gx = (x - g.origin[0]) / h - 0.5, gy = (y - g.origin[1]) / h - 0.5, gz = (zz - g.origin[2]) / h - 0.5;
     const i0 = Math.floor(gx), j0 = Math.floor(gy), k0 = Math.floor(gz), fx = gx - i0, fy = gy - j0, fz = gz - k0;
@@ -959,6 +996,17 @@ export function solveStrength(positions, opts = {}) {
     }
     if (tw > 0) { vertexDisplacement[vi * 3] = dx / tw; vertexDisplacement[vi * 3 + 1] = dy / tw; vertexDisplacement[vi * 3 + 2] = dz / tw; }
   }
+  return { vertexStress, vertexDisplacement };
+  };
+  const { vertexStress, vertexDisplacement } = sampleVertices(positions);
+  // A finer copy of the mesh for showing the colours: a part made of a few big triangles (a plain L is 20) only
+  // gets colours at its corners, so the stress gathering at an inside corner never shows.
+  let display = null;
+  if (opts.refine) {
+    const D = refineMesh(positions, 1.5 * h, opts.refineMaxTriangles || 300000);
+    const sm = sampleVertices(D);
+    display = { positions: D, stress: sm.vertexStress, displacement: sm.vertexDisplacement };
+  }
 
   // 7. words
   const size = Math.max(...bb.size);
@@ -983,8 +1031,8 @@ export function solveStrength(positions, opts = {}) {
   return {
     grid: { dims: [nx, ny, nz], origin: g.origin.slice(), h, solid, fill: frac },
     voxelIndex, vonMises: vonMisesOut, displacement,
-    maxStress, maxDisplacement: maxDisp, safetyFactor, layerSafetyFactor, weakest,
-    vertexStress, vertexDisplacement,
+    maxStress, maxDisplacement: maxDisp, safetyFactor, layerSafetyFactor, limitSafetyFactor: limitSF, weakest,
+    vertexStress, vertexDisplacement, display,
     summary: { holds, words },
     warnings,
     stats,
