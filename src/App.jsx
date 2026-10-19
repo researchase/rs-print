@@ -8,7 +8,7 @@ import { printerSettings, printerKeys, applyPreset, filamentPresets, resinCatalo
 import Preview3D from "./Preview3D.jsx";
 import TestView, { adjacency, regionFrom } from "./TestView.jsx";
 import { MATERIALS } from "./lib/fea.js";
-import { PRINTERS, bedOf } from "./printers.js";
+import { PRINTERS, bedOf, bedGcode } from "./printers.js";
 import { parseStl, toStl, bounds, applyMatrix, volume } from "./lib/mesh.js";
 import * as anycubic from "./lib/anycubic.js";
 
@@ -48,7 +48,10 @@ function settingsFor(p, custom) {
     Object.assign(s, { supports_enable: true, pad_enable: true });
   } else {
     s.printer_technology = "FFF";
-    if (p.custom) { s.printable_area = [[0, 0], [custom.w, 0], [custom.w, custom.d], [0, custom.d]]; s.printable_height = custom.h; }
+    if (p.custom) {
+      s.printable_area = [[0, 0], [custom.w, 0], [custom.w, custom.d], [0, custom.d]]; s.printable_height = custom.h;
+      Object.assign(s, bedGcode(custom.w, custom.d));
+    }
     // organic tree supports: they grow around the part like branches and snap off cleanly
     Object.assign(s, { enable_support: true, support_type: "tree(auto)", support_style: "organic" });
   }
@@ -232,6 +235,8 @@ export default function App() {
       })();
       return true;
     }
+    // G-code is named after the part, like the resin files (the viewer would call it plate_1.gcode)
+    if (/\.gcode$/i.test(filename)) { download(file, (part && part.name || "part") + ".gcode"); return true; }
     return false;
   };
 
