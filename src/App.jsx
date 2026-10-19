@@ -478,11 +478,12 @@ export default function App() {
               {busy.startsWith("Testing") && <p className="busy">{busy}</p>}
               {strength && <div className={"result " + (strength.summary && strength.summary.holds ? "holds" : "breaks")}>
                 <p className="big-words">{strength.summary ? strength.summary.words : ""}</p>
-                {before && <p className="compare">Before the change: safety factor <b>{(before.sf || 0).toFixed(1)}</b>, it bent <b>{(before.bend || 0).toFixed(2)} mm</b>.
+                {before && !strength.empty && <p className="compare">Before the change: safety factor <b>{(before.sf || 0).toFixed(1)}</b>, it bent <b>{(before.bend || 0).toFixed(2)} mm</b>.
                   Now: <b>{(strength.limitSafetyFactor ?? strength.safetyFactor ?? 0).toFixed(1)}</b> and <b>{(strength.maxDisplacement || 0).toFixed(2)} mm</b>
                   {((strength.limitSafetyFactor ?? strength.safetyFactor) || 0) > (before.sf || 0) * 1.05 ? " — stronger." : ((strength.limitSafetyFactor ?? strength.safetyFactor) || 0) < (before.sf || 0) * 0.95 ? " — weaker than before." : " — about the same."}</p>}
-                <p>Safety factor <b>{(strength.limitSafetyFactor ?? strength.safetyFactor ?? 0).toFixed(1)}</b> · biggest stress <b>{(strength.maxStress || 0).toFixed(1)} MPa</b> of {material.yieldMPa} MPa it can take · it bends <b>{(strength.maxDisplacement || 0).toFixed(2)} mm</b></p>
+                {!strength.empty && <p>Safety factor <b>{(strength.limitSafetyFactor ?? strength.safetyFactor ?? 0).toFixed(1)}</b> · biggest stress <b>{(strength.maxStress || 0).toFixed(1)} MPa</b> of {material.yieldMPa} MPa it can take · it bends <b>{(strength.maxDisplacement || 0).toFixed(2)} mm</b></p>}
                 {(strength.warnings || []).map((w, i) => <p key={i} className="warn">{w}</p>)}
+                {!strength.empty && <>
                 <label className="row"><input type="checkbox" checked={showBend} onChange={(e) => setShowBend(e.target.checked)} /> Show how it bends (made bigger so you can see it)</label>
                 <div className="techs">
                   <button className={!relColours ? "on" : ""} onClick={() => setRelColours(false)}>Colour: how near breaking</button>
@@ -491,6 +492,7 @@ export default function App() {
                 <div className="legend"><span>{relColours ? "least" : "relaxed"}</span><i /><span>{relColours ? "most stress" : "near breaking"}</span></div>
                 <button className="violet-btn" onClick={askViolet}>✨ Ask Violet to make it stronger</button>
                 {violetNote && <p className="hint">{violetNote}</p>}
+                </>}
                 <p className="hint">This treats the part as solid plastic. A slicer's usual 15–20 % infill is weaker: for a part that must hold, print it with more walls and more infill.</p>
               </div>}
             </>}

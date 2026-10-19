@@ -78,6 +78,7 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
   const [rel, setRel] = useState(false);
   const material = MATERIALS.find((m) => m.id === matId) || MATERIALS[0];
   const last = useRef(null);                          // the last test: material, weight, faces (by tap point)
+  const reopened = useRef(null);                      // reopened after a change: that last test, for the next Test it to compare with
   const resultRef = useRef(null), lighterRef = useRef(null);
   // "Make it lighter" (topo.js): previews while carving, then a few outcomes to choose from
   const [carving, setCarving] = useState(null);      // {f, positions, outcome}
@@ -100,7 +101,7 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
 
   const onPick = useMemo(() => (tris, at) => {
     if (!part) return;
-    setResult(null); setBefore(null);
+    setResult(null); setBefore(null); reopened.current = null;
     const P = part.positions, n = regionNormal(P, tris), same = (x) => x.triangles.includes(tris[0]);
     if (step === "hold") setHolds((cur) => (cur.some(same) ? cur.filter((x) => !same(x)) : [...cur, { triangles: tris, at, n }]));
     else setPushes((cur) => (cur.some(same) ? cur.filter((x) => !same(x)) : [...cur, { triangles: tris, at, n, dir }]));
@@ -115,11 +116,20 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
       const r = await job("strength", P, { material: mat, fixed: hs.map((h) => h.triangles), loads: ps.map((p) => ({ triangles: p.triangles, force: p.unit.map((v) => v * kgv * 9.81) })) },
         (f) => setBusy("Testing… " + Math.round(f * 100) + "%"));
       setResult(r);
-      last.current = { matId: mat.id, kg: kgv, holds: hs.map((h) => ({ at: h.at, n: h.n })), pushes: ps.map((p) => ({ at: p.at, n: p.n, dir: p.dir || "into" })),
+      // a test that ran (not one with nothing to answer) is what a later "before → after" compares with
+      if (!r.empty) last.current = { matId: mat.id, kg: kgv, holds: hs.map((h) => ({ at: h.at, n: h.n })), pushes: ps.map((p) => ({ at: p.at, n: p.n, dir: p.dir || "into" })),
         summary: { sf: r.limitSafetyFactor ?? r.safetyFactor, bend: r.maxDisplacement, stress: r.maxStress } };
       return r;
     } catch (e) { setErr("Couldn't test it: " + e.message); return null; }
     finally { setBusy(""); }
+  };
+
+  // Test it: after a reopen (the design may have changed) with the same material and weight, also show before → after
+  const testIt = async () => {
+    const prev = reopened.current;
+    reopened.current = null; setBefore(null);
+    const r = await test();
+    if (r && !r.empty && prev && prev.matId === material.id && prev.kg === kg) setBefore(prev.summary);
   };
 
   // "Test again" after the design changed: the same faces, found on the new shape
@@ -142,6 +152,7 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
   // reopened after the design changed: read it again, find the same faces on it, clear the old answer
   const reload = async () => {
     setResult(null); setBefore(null); setOutcomes(null); setShown(-1); setCarving(null);
+    reopened.current = last.current;
     const m = await load();
     if (!m) return;
     if (!holds.length && !pushes.length) return;
@@ -229,16 +240,17 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
           </>}
           <p className="rss-l">Made of</p>
           <select value={matId} onChange={(e) => { setMatId(e.target.value); setResult(null); }}>{MATERIALS.map((m) => <option key={m.id} value={m.id}>{m.name}</option>)}</select>
-          <button className="rss-go" disabled={!holds.length || !pushes.length || !!busy} onClick={() => { setBefore(null); test(); }}>Test it</button>
+          <button className="rss-go" disabled={!holds.length || !pushes.length || !!busy} onClick={testIt}>Test it</button>
           {!holds.length && <p className="rss-hint">First tap where it is held (step 1), then where it is pushed (step 2).</p>}
           {busy && <p className="rss-busy">{busy}</p>}
           {err && <p className="rss-err">{err}</p>}
           {result && <div ref={resultRef} className={"rss-result " + (result.summary && result.summary.holds ? "ok" : "bad")}>
             <p className="rss-words">{result.summary && result.summary.words}</p>
-            {before && <p className="rss-compare">Before: safety factor <b>{(before.sf || 0).toFixed(1)}</b>, bent <b>{(before.bend || 0).toFixed(2)} mm</b> → now <b>{sf.toFixed(1)}</b>, <b>{(result.maxDisplacement || 0).toFixed(2)} mm</b>
+            {before && !result.empty && <p className="rss-compare">Before: safety factor <b>{(before.sf || 0).toFixed(1)}</b>, bent <b>{(before.bend || 0).toFixed(2)} mm</b> → now <b>{sf.toFixed(1)}</b>, <b>{(result.maxDisplacement || 0).toFixed(2)} mm</b>
               {sf > (before.sf || 0) * 1.05 ? " — stronger." : sf < (before.sf || 0) * 0.95 ? " — weaker." : " — about the same."}</p>}
-            <p>Safety factor <b>{sf.toFixed(1)}</b> · biggest stress <b>{(result.maxStress || 0).toFixed(1)} MPa</b> of {material.yieldMPa} · bends <b>{(result.maxDisplacement || 0).toFixed(2)} mm</b></p>
+            {!result.empty && <p>Safety factor <b>{sf.toFixed(1)}</b> · biggest stress <b>{(result.maxStress || 0).toFixed(1)} MPa</b> of {material.yieldMPa} · bends <b>{(result.maxDisplacement || 0).toFixed(2)} mm</b></p>}
             {(result.warnings || []).map((w, i) => <p key={i} className="rss-warn">{w}</p>)}
+            {!result.empty && <>
             <div className="rss-chips">
               <button className={bend ? "on" : ""} onClick={() => setBend(!bend)}>Show the bend</button>
               <button className={!rel ? "on" : ""} onClick={() => setRel(false)}>How near breaking</button>
@@ -248,6 +260,7 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
             <button className="rss-violet" onClick={askViolet}>✨ Ask Violet to make it stronger</button>
             <button className="rss-again" onClick={retest}>↻ Test again (after a change)</button>
             <p className="rss-hint">Treats the part as solid plastic; a slicer's usual 15–20 % infill is weaker.</p>
+            </>}
           </div>}
           {holds.length > 0 && pushes.length > 0 && <div ref={lighterRef} className="rss-lighter">
             <p className="rss-l">✂ Make it lighter</p>

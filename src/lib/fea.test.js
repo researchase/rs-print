@@ -253,7 +253,15 @@ describe("kind reports", () => {
   it("empty input", () => {
     const res = solveStrength(new Float32Array(0), { material: PLA, fixed: [[0]], loads: [] });
     expect(res.summary.holds).toBe(false);
+    expect(res.empty).toBe(true);
   });
+
+  it("a push on the held face: an answer in words, marked empty (no safety factor to show)", () => {
+    const pos = box(0, -5, -5, 100, 5, 5), end = tris(pos, (x) => near(x, 0));
+    const res = solveStrength(pos, { voxel: 1, material: PLA, fixed: [end], loads: [{ triangles: end, force: [0, 0, -10] }] });
+    expect(res.summary.words).toMatch(/sits right on the held-still part/);
+    expect(res.empty).toBe(true);
+  }, T);
 
   it("non-convergence is reported, progress goes 0 → 1", () => {
     const seen = [];

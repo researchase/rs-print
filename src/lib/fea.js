@@ -700,7 +700,8 @@ function emptyResult(g, frac, words, warnings, stats, nv) {
     displacement: new Float32Array(g ? (g.nx + 1) * (g.ny + 1) * (g.nz + 1) * 3 : 0),
     maxStress: 0, maxDisplacement: 0, safetyFactor: Infinity, layerSafetyFactor: Infinity, weakest: null,
     vertexStress: new Float32Array(nv), vertexDisplacement: new Float32Array(nv * 3),
-    summary: { holds: false, words }, warnings, stats,
+    // empty: no test ran (nothing held, nothing pushed, or the push sits on the held part), so there are no numbers to show
+    summary: { holds: false, words }, warnings, stats, empty: true,
   };
 }
 
