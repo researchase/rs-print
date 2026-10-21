@@ -88,6 +88,9 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
   const [outcomes, setOutcomes] = useState(null);    // [outcome…]
   const [shown, setShown] = useState(-1);            // which outcome is on screen (-1 = the student's design)
   const [xray, setXray] = useState(false);
+  // the settings column folds away for a bigger model (SP-03); remembered on this device
+  const [folded, setFolded] = useState(() => { try { return localStorage.getItem("rs-strength-folded") === "1"; } catch (e) { return false; } });
+  const fold = (f) => { setFolded(f); try { localStorage.setItem("rs-strength-folded", f ? "1" : "0"); } catch (e) { /* private mode */ } };
 
   const read = async () => {
     setErr(""); setBusy("Reading your design…");
@@ -231,9 +234,10 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
 
   const sf = result ? (result.limitSafetyFactor ?? result.safetyFactor ?? 0) : 0;
   return (
-    <div className="rss-panel" role="dialog" aria-label="Strength test">
+    <div className={"rss-panel" + (folded ? " folded" : "")} role="dialog" aria-label="Strength test">
       <header>
         <b>Strength test</b><small>{part ? part.name : ""}</small>
+        <button className="rss-fold" onClick={() => fold(!folded)} aria-expanded={!folded}>{folded ? "⇤ Show settings" : "Hide settings ⇥"}</button>
         <button className="rss-x" onClick={onClose} aria-label="Close">×</button>
       </header>
       <div className="rss-body">
