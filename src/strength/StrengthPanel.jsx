@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import TestView, { adjacency, regionFrom } from "../TestView.jsx";
 import { MATERIALS } from "../lib/fea.js";
 import { toStl } from "../lib/mesh.js";
-import { setupFromReport, sameMesh } from "../lib/retest.js";
+import { setupFromReport, sameMesh, matchTriangle } from "../lib/retest.js";
 
 let worker = null, seq = 0;
 const waiting = new Map();
@@ -42,16 +42,11 @@ function regionNormal(P, tris) {
   const l = Math.hypot(...n) || 1;
   return [n[0] / l, n[1] / l, n[2] / l];
 }
+// the face tapped at pk = {at, n}, on a changed design: facing the same way and through (nearly) the same point, or null
+// (RP-14: no longer "any face that faces the same way")
 export function findFace(P, nb, total, pk) {
-  let best = -1, bd = Infinity;
-  for (let t = 0; t < P.length / 9; t++) {
-    const n = normalAt(P, t);
-    if (n[0] * pk.n[0] + n[1] * pk.n[1] + n[2] * pk.n[2] < 0.9) continue;
-    const q = t * 9, c = [(P[q] + P[q + 3] + P[q + 6]) / 3, (P[q + 1] + P[q + 4] + P[q + 7]) / 3, (P[q + 2] + P[q + 5] + P[q + 8]) / 3];
-    const d = Math.hypot(c[0] - pk.at[0], c[1] - pk.at[1], c[2] - pk.at[2]);
-    if (d < bd) { bd = d; best = t; }
-  }
-  return best >= 0 ? regionFrom(P, nb, best, total) : null;
+  const t = matchTriangle(P, pk);
+  return t >= 0 ? regionFrom(P, nb, t, total) : null;
 }
 
 // which way a push points
@@ -158,7 +153,7 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
     const hs = prev.holds.map((h) => { const r = findFace(P, nb, total, h); return r ? { triangles: r, at: h.at, n: h.n } : null; }).filter(Boolean);
     const psRaw = prev.pushes.map((p) => { const r = findFace(P, nb, total, p); return r ? { triangles: r, at: p.at, n: p.n, dir: p.dir } : null; }).filter(Boolean);
     setHolds(hs); setPushes(psRaw); setMatId(prev.matId); setKg(prev.kg);
-    if (!hs.length || !psRaw.length) { setErr("I couldn't find the same faces on the new design. Tap them again, then Test it."); return; }
+    if (hs.length !== prev.holds.length || psRaw.length !== prev.pushes.length) { setErr("I couldn't find the same faces on the new design, so I can't compare it with the test before. Tap where it is held and pushed again, then Test it."); return; }
     const mat = MATERIALS.find((x) => x.id === prev.matId) || material;
     const ps = psRaw.map((p) => ({ ...p, unit: unitFor(p.dir, p.n) }));
     const r = await test(P, hs, ps, mat, prev.kg);
@@ -178,8 +173,14 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
     if (!holds.length && !pushes.length) return;
     const P = m.positions, nb = adjacency(P);
     let total = 0; for (let t = 0; t < P.length / 9; t++) total += triArea(P, t);
-    setHolds((hs) => hs.map((h) => { const r = findFace(P, nb, total, h); return r ? { ...h, triangles: r } : null; }).filter(Boolean));
-    setPushes((ps) => ps.map((q) => { const r = findFace(P, nb, total, q); return r ? { ...q, triangles: r } : null; }).filter(Boolean));
+    const hs = holds.map((h) => { const r = findFace(P, nb, total, h); return r ? { ...h, triangles: r } : null; }).filter(Boolean);
+    const ps = pushes.map((q) => { const r = findFace(P, nb, total, q); return r ? { ...q, triangles: r } : null; }).filter(Boolean);
+    setHolds(hs); setPushes(ps);
+    // a face that isn't there any more changes the test: no before → after for it
+    if (hs.length !== holds.length || ps.length !== pushes.length) {
+      reopened.current = null;
+      setErr("Your design changed and some faces you tapped aren't there any more. Check the green and orange faces, then Test it.");
+    }
   };
   useEffect(() => { if (reloadToken) reload(); }, [reloadToken]);
   useEffect(() => { if (lighterToken && lighterRef.current) lighterRef.current.scrollIntoView({ behavior: "smooth", block: "nearest" }); }, [lighterToken, result]);

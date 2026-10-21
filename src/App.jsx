@@ -7,7 +7,7 @@ import Viewport from "three-slicer/viewer";
 import { printerSettings, printerKeys, applyPreset, filamentPresets, resinCatalog } from "three-slicer/settings";
 import Preview3D from "./Preview3D.jsx";
 import TestView, { adjacency, regionFrom } from "./TestView.jsx";
-import { setupFromReport, pickRetest } from "./lib/retest.js";
+import { setupFromReport, pickRetest, matchTriangle } from "./lib/retest.js";
 import { MATERIALS } from "./lib/fea.js";
 import { PRINTERS, bedOf, bedGcode } from "./printers.js";
 import { parseStl, toStl, bounds, applyMatrix, volume } from "./lib/mesh.js";
@@ -334,15 +334,11 @@ export default function App() {
   };
   const centroid = (P, tris) => { const c = [0, 0, 0]; let n = 0; for (const t of tris) for (let k = 0; k < 9; k++) { c[k % 3] += P[t * 9 + k]; if (k % 3 === 0) n++; } return c.map((v) => v / Math.max(1, n)); };
   const pickOf = (P, tris, at) => ({ at: at || centroid(P, tris), n: normalAt(P, tris[0]) });
-  // the same face on a changed design: the triangle nearest the old tap point that faces the same way, grown to its face
+  // the same face on a changed design: facing the same way and through (nearly) the old tap point, grown to its face;
+  // null when there is none (RP-14: a turned part used to match a different face and report a meaningless number)
   const findFace = (P, nb, total, pk) => {
-    let best = -1, bd = Infinity;
-    for (let t = 0; t < P.length / 9; t++) {
-      const n = normalAt(P, t); if (n[0] * pk.n[0] + n[1] * pk.n[1] + n[2] * pk.n[2] < 0.9) continue;
-      const c = centroid(P, [t]), d = Math.hypot(c[0] - pk.at[0], c[1] - pk.at[1], c[2] - pk.at[2]);
-      if (d < bd) { bd = d; best = t; }
-    }
-    return best >= 0 ? regionFrom(P, nb, best, total) : null;
+    const t = matchTriangle(P, pk);
+    return t >= 0 ? regionFrom(P, nb, t, total) : null;
   };
   const testWith = async (fs, ls, mat, kgv) => {
     if (!part) return null;
@@ -392,7 +388,7 @@ export default function App() {
     const ls = last.loads.map((pk) => { const r = findFace(P, nb, total, pk); return r ? { triangles: r, unit: pk.unit, at: pk.at, dir: pk.dir === "push" ? "push" : "down" } : null; }).filter(Boolean);
     const mat = MATERIALS.find((m) => m.id === last.matId) || MATERIALS[0];
     setMatId(mat.id); setKg(last.kg); setFixedSets(fs); setLoadSets(ls); setStage("test");
-    if (fs.length !== last.fixed.length || ls.length !== last.loads.length) { setError("I couldn't find the same faces on the new design — tap them again, then Test it."); return; }
+    if (fs.length !== last.fixed.length || ls.length !== last.loads.length) { setError("I couldn't find the same faces on the changed design, so I can't compare it with the test before. Tap where it is held and pushed again, then Test it."); return; }
     setTimeout(() => { testWith(fs, ls, mat, last.kg).then((r) => { if (r) setBefore(last.result); }); }, 50);
   }, [part]);
   // "Ask Violet to make it stronger": the report goes to the RS Workshop tab that opened this one
