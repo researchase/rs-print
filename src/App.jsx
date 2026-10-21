@@ -66,6 +66,18 @@ function download(bytes, filename, type = "application/octet-stream") {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+// which way a push acts: "down" hangs toward the floor (−z); "push" goes straight into the tapped face, against its outward
+// normal averaged over the picked region
+function unitFor(P, tris, dir) {
+  if (dir !== "push") return [0, 0, -1];
+  let nx = 0, ny = 0, nz = 0;
+  for (const t of tris) { const q = t * 9;
+    const ux = P[q + 3] - P[q], uy = P[q + 4] - P[q + 1], uz = P[q + 5] - P[q + 2], vx = P[q + 6] - P[q], vy = P[q + 7] - P[q + 1], vz = P[q + 8] - P[q + 2];
+    nx += uy * vz - uz * vy; ny += uz * vx - ux * vz; nz += ux * vy - uy * vx; }
+  const l = Math.hypot(nx, ny, nz) || 1;
+  return [-nx / l, -ny / l, -nz / l];
+}
+
 // a bed size field: typed freely, taken (and kept within 20–1000 mm) when the student leaves it or presses Enter
 function BedInput({ value, onCommit }) {
   const [text, setText] = useState(String(value));
@@ -335,18 +347,20 @@ export default function App() {
       setFixedSets((cur) => (cur.some(same) ? cur.filter((x) => !same(x)) : [...cur, tris]));
       return;
     }
-    let unit = [0, 0, -1];
-    if (dir === "push") {
-      // into the face: against its outward normal (averaged over the picked region)
-      const P = part.positions; let nx = 0, ny = 0, nz = 0;
-      for (const t of tris) { const q = t * 9;
-        const ux = P[q + 3] - P[q], uy = P[q + 4] - P[q + 1], uz = P[q + 5] - P[q + 2], vx = P[q + 6] - P[q], vy = P[q + 7] - P[q + 1], vz = P[q + 8] - P[q + 2];
-        nx += uy * vz - uz * vy; ny += uz * vx - ux * vz; nz += ux * vy - uy * vx; }
-      const l = Math.hypot(nx, ny, nz) || 1;
-      unit = [-nx / l, -ny / l, -nz / l];
-    }
+    const unit = unitFor(part.positions, tris, dir);
     setLoadSets((cur) => (cur.some((l) => same(l.triangles)) ? cur.filter((l) => !same(l.triangles)) : [...cur, { triangles: tris, unit, at, dir }]));
   }, [tool, dir, part]);
+  // "Hangs down" / "Pushes on the face" turns the push placed last too, like the workshop's panel (RP-13: the choice only
+  // applied to pushes tapped afterwards, so Test it gave the same answer)
+  const chooseDir = (d) => {
+    setDir(d);
+    setLoadSets((cur) => {
+      if (!cur.length || !part) return cur;
+      const l = cur[cur.length - 1];
+      return l.dir === d ? cur : [...cur.slice(0, -1), { ...l, dir: d, unit: unitFor(part.positions, l.triangles, d) }];
+    });
+    setStrength(null);
+  };
   const loadsNow = useMemo(() => loadSets.map((l) => ({ ...l, force: l.unit.map((u) => u * kg * 9.81) })), [loadSets, kg]);
   // ---- the test, and testing again after Violet (or the student) changed the design ----
   const tapAt = useRef(new Map());                       // a held face's triangles → where it was tapped
@@ -533,8 +547,8 @@ export default function App() {
               <h2>3 · What pushes on it?</h2>
               <label className="row">Weight <input type="range" min="0.1" max="20" step="0.1" value={kg} onChange={(e) => { setKg(+e.target.value); setStrength(null); }} /> {kg} kg</label>
               <div className="techs">
-                <button className={dir === "down" ? "on" : ""} onClick={() => setDir("down")}>Hangs down</button>
-                <button className={dir === "push" ? "on" : ""} onClick={() => setDir("push")}>Pushes on the face</button>
+                <button className={dir === "down" ? "on" : ""} onClick={() => chooseDir("down")}>Hangs down</button>
+                <button className={dir === "push" ? "on" : ""} onClick={() => chooseDir("push")}>Pushes on the face</button>
               </div>
               <p className="hint">{dir === "down" ? "Hangs down pulls toward the workshop's floor (down the z axis). Drew your part lying on its side? Use Pushes on the face."
                 : "Pushes straight into the face you tap, like a finger pressing on it."}</p>
