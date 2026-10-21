@@ -65,7 +65,7 @@ const dirOf = (unit, faceN) => {
   return d ? d.id : null;
 };
 
-export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, retestToken, retestReport, reloadToken, lighterToken }) {
+export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, allowDownload, retestToken, retestReport, reloadToken, lighterToken }) {
   const [part, setPart] = useState(null);           // {name, positions}
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState("");
@@ -208,9 +208,13 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
     if (onPrint) onPrint(blob, part.name + " (lighter)");
   };
   const download = (o) => {
+    const name = (part.name || "part").replace(/[^\w -]+/g, "") + " - lighter " + Math.round((o.keepFraction || 0) * 100) + "%.stl";
+    // the workshop's download gate (a paid plan or a Violet top-up): it explains itself when the answer is no
+    const gate = allowDownload || window.rsAllowDownload;
+    if (gate && !gate(name)) return;
     const a = document.createElement("a");
     a.href = URL.createObjectURL(new Blob([toStl(o.positions, part.name + " (lighter)")], { type: "model/stl" }));
-    a.download = (part.name || "part").replace(/[^\w -]+/g, "") + " - lighter " + Math.round((o.keepFraction || 0) * 100) + "%.stl";
+    a.download = name;
     a.click(); setTimeout(() => URL.revokeObjectURL(a.href), 4000);
   };
 

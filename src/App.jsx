@@ -232,7 +232,23 @@ export default function App() {
   };
 
   // Anycubic printers: the resin slice (.sl1) becomes a Photon file the printer reads
+  // RS Workshop's rule (Ashwin, 19 Oct 2026): during the free trial a design's 3D file doesn't leave for the device —
+  // that comes with a paid plan or a Violet top-up (/api/enroll/me → can_export). Printing is free, so G-code and
+  // resin files always save; the viewer's "Save as 3mf" / "STL" of a part handed over from RS Workshop wait (gate gap A).
+  const [canExport, setCanExport] = useState(null);
+  useEffect(() => {
+    let t = "";
+    try { t = localStorage.getItem("violet_token") || ""; } catch (e) { /* private mode */ }
+    if (t.split(".").length !== 3) { setCanExport(false); return; }
+    fetch("/api/enroll/me", { headers: { Authorization: "Bearer " + t } }).then((r) => (r.ok ? r.json() : null))
+      .then((j) => setCanExport(!!(j && j.can_export)), () => setCanExport(false));
+  }, []);
+  const isDesignFile = (name) => /\.stl$/i.test(name) || (/\.3mf$/i.test(name) && !/\.gcode\.3mf$/i.test(name));
   const onExport = (file, filename) => {
+    if (isDesignFile(filename) && part && part.fromWorkshop && canExport !== true) {
+      setNote("Downloading the 3D file of your RS Workshop design comes with a paid plan or a Violet credit top-up. Printing it is free: slice it and use Export.");
+      return true;
+    }
     if (/\.sl1$/i.test(filename) && printer.anycubic) {
       (async () => {
         try {
