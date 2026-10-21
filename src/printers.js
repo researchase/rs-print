@@ -24,15 +24,34 @@ export function bedGcode(w, d) {
   };
 }
 
+// Reasoning School's DIY printer: a ten-year-old single-arm cantilever on belts, rated about 60 mm/s. The catalog base
+// (Ender-3 V3 SE) prints infill at 100 mm/s and travels at 120 with 10 000 mm/s² (RP-09), so its motion is replaced:
+// print speeds from Ashwin's own PrusaSlicer profile for it (diy_printer.ini), nothing faster than 60 mm/s, gentle
+// accelerations. Orca's keys take a list ([normal, silent] for the machine limits).
+export const DIY_MOTION = {
+  outer_wall_speed: [25], inner_wall_speed: [35], small_perimeter_speed: [20], sparse_infill_speed: [45],
+  internal_solid_infill_speed: [40], top_surface_speed: [25], gap_infill_speed: [20], bridge_speed: [25],
+  support_speed: [40], support_interface_speed: [40], skirt_speed: [25], ironing_speed: [15],
+  initial_layer_speed: [15], initial_layer_infill_speed: [20], initial_layer_travel_speed: [60], travel_speed: [60],
+  default_acceleration: [500], outer_wall_acceleration: [500], inner_wall_acceleration: [500], sparse_infill_acceleration: [500],
+  internal_solid_infill_acceleration: [500], top_surface_acceleration: [500], bridge_acceleration: [500], travel_acceleration: [500],
+  initial_layer_acceleration: [300], initial_layer_travel_acceleration: [500],
+  machine_max_speed_x: [60, 60], machine_max_speed_y: [60, 60],
+  machine_max_acceleration_x: [1000, 1000], machine_max_acceleration_y: [1000, 1000],
+  machine_max_acceleration_extruding: [1000, 1000], machine_max_acceleration_travel: [1000, 1000],
+};
+
 export const PRINTERS = [
   { id: "rs-diy", tech: "fdm", name: "Reasoning School DIY printer", note: "110 × 120 mm bed · no heated bed, so PLA",
     base: "Creality Ender-3 V3 SE 0.4 nozzle",
     override: { printable_area: [[0, 0], [110, 0], [110, 120], [0, 120]], printable_height: 100, gcode_flavor: "marlin",
-      ...bedGcode(110, 120) } },
+      ...bedGcode(110, 120), ...DIY_MOTION } },
   { id: "a1-mini", tech: "fdm", name: "Bambu Lab A1 mini", base: "Bambu Lab A1 mini 0.4 nozzle" },
   { id: "prusa-core-one", tech: "fdm", name: "Prusa CORE One", base: "Prusa CORE One 0.4 nozzle" },
   { id: "ender-3-v3-se", tech: "fdm", name: "Creality Ender-3 V3 SE", base: "Creality Ender-3 V3 SE 0.4 nozzle" },
-  { id: "kobra-3", tech: "fdm", name: "Anycubic Kobra 3", base: "Anycubic Kobra 3 0.4 nozzle" },
+  // the catalog profile says 255 × 255; Anycubic's spec (and what the student reads on the box) is 250 × 250 × 260
+  { id: "kobra-3", tech: "fdm", name: "Anycubic Kobra 3", base: "Anycubic Kobra 3 0.4 nozzle",
+    override: { printable_area: [[0, 0], [250, 0], [250, 250], [0, 250]], printable_height: 260 } },
   { id: "custom-fdm", tech: "fdm", name: "Another filament printer", note: "Type your bed size", custom: true,
     base: "Creality Ender-3 V3 SE 0.4 nozzle" },
 
@@ -45,6 +64,15 @@ export const PRINTERS = [
   { id: "custom-sla", tech: "sla", name: "Another resin printer", note: "Type your bed size", custom: true,
     base: "Anycubic Photon Mono" },
 ];
+
+/** A typed bed size, taken when the field is left (RP-03: clamping on every keystroke turned "150" into 2050):
+ *  a number from 20 to 1000 mm (one decimal); empty or not a number keeps the size it had. */
+export const BED_MIN = 20, BED_MAX = 1000;
+export function clampBed(text, had) {
+  const v = parseFloat(String(text).replace(",", "."));
+  if (!isFinite(v)) return had;
+  return Math.round(Math.min(BED_MAX, Math.max(BED_MIN, v)) * 10) / 10;
+}
 
 /** The bed in mm from a settings map: {w, d, h}. */
 export function bedOf(settings) {

@@ -9,7 +9,7 @@ import Preview3D from "./Preview3D.jsx";
 import TestView, { adjacency, regionFrom } from "./TestView.jsx";
 import { setupFromReport, pickRetest, matchTriangle } from "./lib/retest.js";
 import { MATERIALS } from "./lib/fea.js";
-import { PRINTERS, bedOf, bedGcode } from "./printers.js";
+import { PRINTERS, bedOf, bedGcode, clampBed, BED_MIN, BED_MAX } from "./printers.js";
 import { parseStl, toStl, bounds, applyMatrix, volume } from "./lib/mesh.js";
 import * as anycubic from "./lib/anycubic.js";
 
@@ -64,6 +64,15 @@ function download(bytes, filename, type = "application/octet-stream") {
   const a = Object.assign(document.createElement("a"), { href: url, download: filename });
   document.body.appendChild(a); a.click(); a.remove();
   setTimeout(() => URL.revokeObjectURL(url), 4000);
+}
+
+// a bed size field: typed freely, taken (and kept within 20–1000 mm) when the student leaves it or presses Enter
+function BedInput({ value, onCommit }) {
+  const [text, setText] = useState(String(value));
+  useEffect(() => { setText(String(value)); }, [value]);
+  const commit = () => { const v = clampBed(text, value); setText(String(v)); if (v !== value) onCommit(v); };
+  return <input type="number" inputMode="decimal" min={BED_MIN} max={BED_MAX} value={text} onChange={(e) => setText(e.target.value)}
+    onBlur={commit} onKeyDown={(e) => { if (e.key === "Enter") { e.preventDefault(); commit(); } }} />;
 }
 
 // the slicer viewer on a phone (see slicerRef below)
@@ -459,7 +468,7 @@ export default function App() {
               <div className="bedin">
                 {["w", "d", "h"].map((k) => (
                   <label key={k}>{{ w: "Width", d: "Depth", h: "Height" }[k]}
-                    <input type="number" min="20" max="1000" value={custom[k]} onChange={(e) => setCustom({ ...custom, [k]: Math.max(20, +e.target.value || 0) })} /> mm</label>
+                    <BedInput value={custom[k]} onCommit={(v) => setCustom((c) => ({ ...c, [k]: v }))} /> mm</label>
                 ))}
               </div>
             )}
