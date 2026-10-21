@@ -7,6 +7,7 @@ import Viewport from "three-slicer/viewer";
 import { printerSettings, printerKeys, applyPreset, filamentPresets, resinCatalog } from "three-slicer/settings";
 import Preview3D from "./Preview3D.jsx";
 import TestView, { adjacency, regionFrom } from "./TestView.jsx";
+import { setupFromReport, pickRetest } from "./lib/retest.js";
 import { MATERIALS } from "./lib/fea.js";
 import { PRINTERS, bedOf, bedGcode } from "./printers.js";
 import { parseStl, toStl, bounds, applyMatrix, volume } from "./lib/mesh.js";
@@ -335,24 +336,33 @@ export default function App() {
     return r;
   };
   const runTest = () => { setBefore(null); setVioletNote(""); return testWith(fixedSets, loadSets, material, kg); };
-  // ?retest=1: RS Workshop changed the design and sent it back — set the same holds and pushes on it and test again
+  // ?retest=<id>: RS Workshop changed the design and sent it back — set the SAME test up on it (the one Violet was asked
+  // about: RS Workshop hands its report over in localStorage "rs-strength-retest" with this id) and test again.
+  // A reload of this page repeats that same retest with the same "before" (not the retest's own result).
   const retested = useRef(false);
   useEffect(() => {
-    if (!part || retested.current || !/[?&]retest=1/.test(location.search)) return;
+    const q = location.search.match(/[?&]retest=([^&#]+)/);
+    if (!part || retested.current || !q) return;
     retested.current = true;
-    let last = null;
-    try { last = JSON.parse(sessionStorage.getItem("rs-strength-last") || "null"); } catch (e) { last = null; }
+    const id = decodeURIComponent(q[1]);
+    const read = (st, k) => { try { return JSON.parse(st.getItem(k) || "null"); } catch (e) { return null; } };
+    let handed = null;
+    try { const h = read(localStorage, "rs-strength-retest"); if (h && h.report) handed = { id: h.id, setup: setupFromReport(h.report, MATERIALS) }; } catch (e) { /* private mode */ }
+    let navType = "navigate";
+    try { navType = (performance.getEntriesByType("navigation")[0] || {}).type || "navigate"; } catch (e) { /* old browser */ }
+    const last = pickRetest({ id, handed, memo: read(sessionStorage, "rs-strength-retest-of"), tabLast: read(sessionStorage, "rs-strength-last"), navType });
     if (!last) return;
+    try { sessionStorage.setItem("rs-strength-retest-of", JSON.stringify({ id, last })); } catch (e) { /* private mode */ }
     const P = part.positions, nb = adjacency(P);
     let total = 0; for (let t = 0; t < P.length / 9; t++) { const q = t * 9;
       const ux = P[q + 3] - P[q], uy = P[q + 4] - P[q + 1], uz = P[q + 5] - P[q + 2], vx = P[q + 6] - P[q], vy = P[q + 7] - P[q + 1], vz = P[q + 8] - P[q + 2];
       total += Math.hypot(uy * vz - uz * vy, uz * vx - ux * vz, ux * vy - uy * vx) / 2; }
     const fs = last.fixed.map((pk) => { const r = findFace(P, nb, total, pk); if (r) tapAt.current.set(r, pk.at); return r; }).filter(Boolean);
-    const ls = last.loads.map((pk) => { const r = findFace(P, nb, total, pk); return r ? { triangles: r, unit: pk.unit, at: pk.at, dir: pk.dir } : null; }).filter(Boolean);
+    const ls = last.loads.map((pk) => { const r = findFace(P, nb, total, pk); return r ? { triangles: r, unit: pk.unit, at: pk.at, dir: pk.dir === "push" ? "push" : "down" } : null; }).filter(Boolean);
     const mat = MATERIALS.find((m) => m.id === last.matId) || MATERIALS[0];
     setMatId(mat.id); setKg(last.kg); setFixedSets(fs); setLoadSets(ls); setStage("test");
-    if (!fs.length || !ls.length) { setError("I couldn't find the same faces on the new design — tap them again, then Test it."); return; }
-    setTimeout(() => { testWith(fs, ls, mat, last.kg).then(() => setBefore(last.result)); }, 50);
+    if (fs.length !== last.fixed.length || ls.length !== last.loads.length) { setError("I couldn't find the same faces on the new design — tap them again, then Test it."); return; }
+    setTimeout(() => { testWith(fs, ls, mat, last.kg).then((r) => { if (r) setBefore(last.result); }); }, 50);
   }, [part]);
   // "Ask Violet to make it stronger": the report goes to the RS Workshop tab that opened this one
   const askViolet = () => {
@@ -360,12 +370,12 @@ export default function App() {
     if (!w || w.closed || !strength) { setVioletNote("Open your design in RS Workshop and press 🧪 Test there, so Violet can change it."); return; }
     const P = part.positions;
     const report = {
-      type: "rs-strength", name: part.name, material: material.name, yieldMPa: material.yieldMPa, kg,
+      type: "rs-strength", name: part.name, material: material.name, matId: material.id, yieldMPa: material.yieldMPa, kg,
       words: strength.summary && strength.summary.words, safetyFactor: strength.limitSafetyFactor ?? strength.safetyFactor,
       maxStress: strength.maxStress, bend: strength.maxDisplacement, weakest: strength.weakest && strength.weakest.at,
       warnings: strength.warnings || [],
       holds: fixedSets.map((t) => pickOf(P, t, tapAt.current.get(t))),
-      pushes: loadSets.map((l) => ({ ...pickOf(P, l.triangles, l.at), towards: l.unit.map((u) => Math.round(u * 100) / 100) })),
+      pushes: loadSets.map((l) => ({ ...pickOf(P, l.triangles, l.at), towards: l.unit.map((u) => Math.round(u * 100) / 100), unit: l.unit, dir: l.dir })),
     };
     try { w.postMessage(report, location.origin); w.focus(); } catch (e) { /* closed meanwhile */ }
     setVioletNote("Sent to Violet — she is answering in the RS Workshop tab. After she builds the change, press 🧪 Test it again there.");

@@ -7,6 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import TestView, { adjacency, regionFrom } from "../TestView.jsx";
 import { MATERIALS } from "../lib/fea.js";
 import { toStl } from "../lib/mesh.js";
+import { setupFromReport } from "../lib/retest.js";
 
 let worker = null, seq = 0;
 const waiting = new Map();
@@ -61,8 +62,15 @@ const DIRS = [
   { id: "+y", label: "↗ +Y", v: [0, 1, 0] }, { id: "-y", label: "↙ −Y", v: [0, -1, 0] },
 ];
 const unitFor = (dir, faceN) => (dir === "into" ? faceN.map((v) => -v) : (DIRS.find((d) => d.id === dir) || DIRS[1]).v);
+// a push handed over as a direction (a report): this panel's chip for it
+const dirOf = (unit, faceN) => {
+  const dot = (a, b) => a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
+  if (dot(unit, faceN) < -0.99) return "into";
+  const d = DIRS.find((x) => x.v && dot(x.v, unit) > 0.99);
+  return d ? d.id : null;
+};
 
-export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, retestToken, reloadToken, lighterToken }) {
+export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, retestToken, retestReport, reloadToken, lighterToken }) {
   const [part, setPart] = useState(null);           // {name, positions}
   const [err, setErr] = useState("");
   const [busy, setBusy] = useState("");
@@ -86,12 +94,13 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
   const [shown, setShown] = useState(-1);            // which outcome is on screen (-1 = the student's design)
   const [xray, setXray] = useState(false);
 
-  const load = async () => {
+  const read = async () => {
     setErr(""); setBusy("Reading your design…");
-    try { const m = await getMesh(); if (!m || !m.positions || m.positions.length < 9) throw new Error("Make a solid part first, then test it."); setPart(m); return m; }
+    try { const m = await getMesh(); if (!m || !m.positions || m.positions.length < 9) throw new Error("Make a solid part first, then test it."); return m; }
     catch (e) { setErr(String(e.message || e)); return null; }
     finally { setBusy(""); }
   };
+  const load = async () => { const m = await read(); if (m) setPart(m); return m; };
   useEffect(() => { load(); }, []);
 
   const pushesNow = useMemo(() => pushes.map((p) => {
@@ -132,9 +141,16 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
     if (r && !r.empty && prev && prev.matId === material.id && prev.kg === kg) setBefore(prev.summary);
   };
 
-  // "Test again" after the design changed: the same faces, found on the new shape
-  const retest = async () => {
-    const prev = last.current;
+  // "Test again" after the design changed: the same faces, found on the new shape. Violet's "🧪 Test it again" hands
+  // over the report she was asked about, so exactly that test is repeated and compared with (C-TT-04, 21 Oct 2026).
+  const retest = async (report) => {
+    let prev = last.current;
+    if (report) {
+      const s = setupFromReport(report, MATERIALS);
+      const pushes = s && s.loads.map((p) => ({ at: p.at, n: p.n, dir: DIRS.some((d) => d.id === p.dir) ? p.dir : dirOf(p.unit, p.n) }));
+      if (!s || pushes.some((p) => !p.dir)) { setErr("I couldn't set up the same test again. Tap where it is held and pushed, then Test it."); return; }
+      prev = { matId: s.matId, kg: s.kg, holds: s.fixed, pushes, summary: { sf: s.result.sf, bend: s.result.bend, stress: s.result.maxStress } };
+    }
     const m = await load();
     if (!m || !prev) return;
     const P = m.positions, nb = adjacency(P);
@@ -148,7 +164,7 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
     const r = await test(P, hs, ps, mat, prev.kg);
     if (r) setBefore(prev.summary);
   };
-  useEffect(() => { if (retestToken) retest(); }, [retestToken]);
+  useEffect(() => { if (retestToken) retest(retestReport); }, [retestToken]);
   // reopened after the design changed: read it again, find the same faces on it, clear the old answer
   const reload = async () => {
     setResult(null); setBefore(null); setOutcomes(null); setShown(-1); setCarving(null);
@@ -196,11 +212,11 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
   const askViolet = () => {
     if (!result || !part) return;
     onAskViolet({
-      type: "rs-strength", name: part.name, material: material.name, yieldMPa: material.yieldMPa, kg,
+      type: "rs-strength", name: part.name, material: material.name, matId: material.id, yieldMPa: material.yieldMPa, kg,
       words: result.summary && result.summary.words, safetyFactor: result.limitSafetyFactor ?? result.safetyFactor,
       maxStress: result.maxStress, bend: result.maxDisplacement, weakest: result.weakest && result.weakest.at, warnings: result.warnings || [],
       holds: holds.map((h) => ({ at: h.at, n: h.n })),
-      pushes: pushesNow.map((p) => ({ at: p.at, n: p.n, towards: p.unit.map((u) => Math.round(u * 100) / 100) })),
+      pushes: pushesNow.map((p) => ({ at: p.at, n: p.n, towards: p.unit.map((u) => Math.round(u * 100) / 100), unit: p.unit, dir: p.dir })),
     });
   };
 
@@ -258,7 +274,7 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
             </div>
             <div className="rss-legend"><span>{rel ? "least" : "relaxed"}</span><i /><span>{rel ? "most" : "near breaking"}</span></div>
             <button className="rss-violet" onClick={askViolet}>✨ Ask Violet to make it stronger</button>
-            <button className="rss-again" onClick={retest}>↻ Test again (after a change)</button>
+            <button className="rss-again" onClick={() => retest()}>↻ Test again (after a change)</button>
             <p className="rss-hint">Treats the part as solid plastic; a slicer's usual 15–20 % infill is weaker.</p>
             </>}
           </div>}
