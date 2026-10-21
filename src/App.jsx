@@ -513,7 +513,8 @@ export default function App() {
                   </div>}
                 </>}
               </>}
-              <button className="gold big" disabled={!prepared || !!busy || (tech === "sla" && hollowOn && !hollowed)} onClick={toSlicer}>
+              {o && !o.fits && <p className="warn">This way up doesn't fit {printer.name}'s bed ({Math.round(bed.w)} × {Math.round(bed.d)} × {Math.round(bed.h)} mm). {options && options.some((x) => x.fits) ? "Choose a way up that fits." : "Make the part smaller in RS Workshop, or choose a printer with a bigger bed."}</p>}
+              <button className="gold big" disabled={!prepared || !!busy || (tech === "sla" && hollowOn && !hollowed) || (o && !o.fits)} onClick={toSlicer}>
                 Next: supports and slicing →</button>
             </>}
             {error && <p className="warn">{error}</p>}
