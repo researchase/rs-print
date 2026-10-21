@@ -66,6 +66,17 @@ function download(bytes, filename, type = "application/octet-stream") {
   setTimeout(() => URL.revokeObjectURL(url), 4000);
 }
 
+// the slicer viewer on a phone (see slicerRef below)
+const VIEWER_PHONE_CSS = `@media (max-width: 720px) {
+  .app-body { flex-direction: column; }
+  .viewport-col { flex: 1 1 0; min-height: 180px; width: 100%; }
+  .sidebar { flex: 0 1 auto; width: 100%; max-height: 48%; border-left: 0; border-top: 1px solid var(--_light-border); }
+  .topbar { overflow-x: auto; overflow-y: hidden; scrollbar-width: none; }
+  .topbar > * { flex-shrink: 0; }
+  .side-bottom .slice-btn, .side-bottom .export-btn, .side-bottom button { min-height: 40px; }
+  .stats-card { bottom: 8px; left: 8px; font-size: 12px; line-height: 1.5; padding: 6px 10px; }
+}`;
+
 export default function App() {
   const [part, setPart] = useState(null);              // {name, positions}
   const [printerId, setPrinterId] = useState(() => {
@@ -268,6 +279,26 @@ export default function App() {
     const t = setTimeout(() => setSliceTok((n) => n + 1), 600);   // after mount: the mount value is inert
     return () => clearTimeout(t);
   }, [handoff, settings]);
+  // The viewer lays out for a desktop (a 384 px settings column beside the 3D view): on a portrait phone that made the
+  // page 801 px wide and the 3D view covered "Export G-code" (C-PH-04). Its chrome lives in a shadow root, so our
+  // phone layout goes in there: the 3D view on top, the settings and Slice / Export below, every button tappable.
+  const slicerRef = useRef(null);
+  useEffect(() => {
+    if (stage !== "slice" || !handoff) return;
+    let tries = 0, t = 0;
+    const put = () => {
+      const host = slicerRef.current && [...slicerRef.current.querySelectorAll("*")].find((e) => e.shadowRoot);
+      if (host && !host.shadowRoot.getElementById("rs-phone")) {
+        const st = document.createElement("style");
+        st.id = "rs-phone";
+        st.textContent = VIEWER_PHONE_CSS;
+        host.shadowRoot.appendChild(st);
+      }
+      if (!host && ++tries < 100) t = setTimeout(put, 100);
+    };
+    put();
+    return () => clearTimeout(t);
+  }, [stage, handoff]);
   const material = MATERIALS.find((m) => m.id === matId) || MATERIALS[0];
   // Tapping a face that is already held / pushed takes it off again (no doubled loads). Each push keeps its own
   // direction; the weight slider sets every push's weight, so moving it after tapping still counts.
@@ -521,7 +552,7 @@ export default function App() {
       )}
 
       {stage === "slice" && handoff && (
-        <main className="slicer">
+        <main className="slicer" ref={slicerRef}>
           {viewer}
           {(note || error) && <p className="toast" onClick={() => { setNote(""); setError(""); }}>{note || error}</p>}
         </main>
