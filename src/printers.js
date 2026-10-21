@@ -26,17 +26,17 @@ export function bedGcode(w, d) {
 
 // Reasoning School's DIY printer: a ten-year-old single-arm cantilever on belts, rated about 60 mm/s. The catalog base
 // (Ender-3 V3 SE) prints infill at 100 mm/s and travels at 120 with 10 000 mm/s² (RP-09), so its motion is replaced:
-// print speeds from Ashwin's own PrusaSlicer profile for it (diy_printer.ini), nothing faster than 60 mm/s, gentle
-// accelerations. Orca's keys take a list ([normal, silent] for the machine limits).
+// print speeds from Ashwin's own PrusaSlicer profile for it (diy_printer.ini), printing no faster than 60 mm/s, travel
+// at 100 mm/s as in his profile (Ashwin, 21 Oct 2026), gentle accelerations. Orca's keys take a list ([normal, silent] for the machine limits).
 export const DIY_MOTION = {
   outer_wall_speed: [25], inner_wall_speed: [35], small_perimeter_speed: [20], sparse_infill_speed: [45],
   internal_solid_infill_speed: [40], top_surface_speed: [25], gap_infill_speed: [20], bridge_speed: [25],
   support_speed: [40], support_interface_speed: [40], skirt_speed: [25], ironing_speed: [15],
-  initial_layer_speed: [15], initial_layer_infill_speed: [20], initial_layer_travel_speed: [60], travel_speed: [60],
+  initial_layer_speed: [15], initial_layer_infill_speed: [20], initial_layer_travel_speed: [60], travel_speed: [100],
   default_acceleration: [500], outer_wall_acceleration: [500], inner_wall_acceleration: [500], sparse_infill_acceleration: [500],
   internal_solid_infill_acceleration: [500], top_surface_acceleration: [500], bridge_acceleration: [500], travel_acceleration: [500],
   initial_layer_acceleration: [300], initial_layer_travel_acceleration: [500],
-  machine_max_speed_x: [60, 60], machine_max_speed_y: [60, 60],
+  machine_max_speed_x: [100, 100], machine_max_speed_y: [100, 100],
   machine_max_acceleration_x: [1000, 1000], machine_max_acceleration_y: [1000, 1000],
   machine_max_acceleration_extruding: [1000, 1000], machine_max_acceleration_travel: [1000, 1000],
 };

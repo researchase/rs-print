@@ -21,12 +21,12 @@ describe("clampBed", () => {
 const settingsOf = (id) => { const p = PRINTERS.find((x) => x.id === id); return { ...applyPreset({}, printerSettings(p.base) || {}, printerKeys), ...(p.override || {}) }; };
 
 describe("printers", () => {
-  it("the DIY printer moves no faster than 60 mm/s", () => {
+  it("the DIY printer prints no faster than 60 mm/s and travels at 100", () => {
     const s = settingsOf("rs-diy");
-    for (const [k, v] of Object.entries(DIY_MOTION)) if (/_speed(_[xy])?$/.test(k)) expect(Math.max(...v.map(Number)), k).toBeLessThanOrEqual(60);
+    for (const [k, v] of Object.entries(DIY_MOTION)) if (/_speed$/.test(k) && !/^travel_speed$/.test(k)) expect(Math.max(...v.map(Number)), k).toBeLessThanOrEqual(60);
     expect(s.sparse_infill_speed).toEqual([45]);
-    expect(s.travel_speed).toEqual([60]);
-    expect(s.machine_max_speed_x).toEqual([60, 60]);
+    expect(s.travel_speed).toEqual([100]);
+    expect(s.machine_max_speed_x).toEqual([100, 100]);
     expect(bedOf(s)).toMatchObject({ w: 110, d: 120, h: 100 });
   });
   it("Anycubic Kobra 3 has the maker's 250 × 250 × 260 bed", () => {
