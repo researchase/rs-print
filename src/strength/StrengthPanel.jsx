@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState } from "react";
 import TestView, { adjacency, regionFrom } from "../TestView.jsx";
 import { MATERIALS } from "../lib/fea.js";
 import { toStl } from "../lib/mesh.js";
-import { setupFromReport } from "../lib/retest.js";
+import { setupFromReport, sameMesh } from "../lib/retest.js";
 
 let worker = null, seq = 0;
 const waiting = new Map();
@@ -165,12 +165,16 @@ export default function StrengthPanel({ getMesh, onAskViolet, onClose, onPrint, 
     if (r) setBefore(prev.summary);
   };
   useEffect(() => { if (retestToken) retest(retestReport); }, [retestToken]);
-  // reopened after the design changed: read it again, find the same faces on it, clear the old answer
+  // reopened: read the design again. Unchanged (closed and reopened, signed in meanwhile…): the test and its answer
+  // still stand, with "Ask Violet" (C-SI-03). Changed: find the same faces on it, clear the old answer, and the next
+  // Test it shows before → after.
   const reload = async () => {
+    const m = await read();
+    if (!m) return;
+    if (part && sameMesh(m.positions, part.positions)) return;
     setResult(null); setBefore(null); setOutcomes(null); setShown(-1); setCarving(null);
     reopened.current = last.current;
-    const m = await load();
-    if (!m) return;
+    setPart(m);
     if (!holds.length && !pushes.length) return;
     const P = m.positions, nb = adjacency(P);
     let total = 0; for (let t = 0; t < P.length / 9; t++) total += triArea(P, t);
