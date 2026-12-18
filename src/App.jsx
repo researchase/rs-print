@@ -34,6 +34,10 @@ function job(type, positions, opts, onProgress) {
   return new Promise((resolve, reject) => { waiting.set(id, { resolve, reject, onProgress }); worker.postMessage({ id, type, positions: positions.slice(), opts }); });
 }
 
+// the screen the slice was made for, and what to say when some of its layers had to be drawn again
+const displayOf = (s) => Object.fromEntries(Object.entries(s || {}).filter(([k]) => k.startsWith("display_")));
+const redrawnNote = (list) => (list && list.length ? ` ${list.length} layer${list.length === 1 ? " that came out wrong was" : "s that came out wrong were"} put right.` : "");
+
 function settingsFor(p, custom) {
   let s = applyPreset({}, printerSettings(p.base) || {}, printerKeys);
   s = { ...s, ...(p.override || {}) };
@@ -252,7 +256,8 @@ export default function App() {
     setSliced(null); setLayers(0); setStage("slice");
   };
 
-  // Anycubic printers: the resin slice (.sl1) becomes a Photon file the printer reads
+  // Anycubic printers: the resin slice (.sl1) becomes a Photon file the printer reads. Every resin file also has the
+  // layers the slicer drew wrongly put right on the way out (lib/redraw.js).
   // RS Workshop's rule (Ashwin, 19 Oct 2026): during the free trial a design's 3D file doesn't leave for the device —
   // that comes with a paid plan or a Violet top-up (/api/enroll/me → can_export). Printing is free, so G-code and
   // resin files always save; the viewer's "Save as 3mf" / "STL" of a part handed over from RS Workshop wait (gate gap A).
@@ -275,17 +280,29 @@ export default function App() {
         try {
           const bytes = new Uint8Array(await file.arrayBuffer());
           setNote("Making the Anycubic file… 0%");
-          const out = await job("anycubic", bytes, { printer: printer.anycubic, name: part && part.name },
+          const out = await job("anycubic", bytes, { printer: printer.anycubic, name: part && part.name, display: displayOf(settings) },
             (f) => setNote("Making the Anycubic file… " + Math.round(f * 100) + "%"));
           window.__rsPrintLast = { sl1: bytes, out };   // for checking a file by hand (parseAnycubic below)
           download(out.bytes, out.filename);
-          setNote("Saved " + out.filename + ". Copy it to the printer's USB stick and print.");
+          setNote("Saved " + out.filename + ". Copy it to the printer's USB stick and print." + redrawnNote(out.redrawn));
         } catch (e) { setError("Couldn't make the Anycubic file (" + e.message + "). Saved the .sl1 instead."); download(file, filename); }
       })();
       return true;
     }
     // G-code is named after the part, like the resin files (the viewer would call it plate_1.gcode)
     if (/\.gcode$/i.test(filename)) { download(file, (part && part.name || "part") + ".gcode"); return true; }
+    if (/\.sl1$/i.test(filename)) {
+      (async () => {
+        try {
+          setNote("Checking the layers… 0%");
+          const out = await job("sl1", new Uint8Array(await file.arrayBuffer()), { display: displayOf(settings) },
+            (f) => setNote("Checking the layers… " + Math.round(f * 100) + "%"));
+          download(out.bytes, filename);
+          setNote("Saved " + filename + "." + redrawnNote(out.redrawn));
+        } catch (e) { setError("Couldn't check the layers (" + e.message + "). Saved the file as the slicer made it."); download(file, filename); }
+      })();
+      return true;
+    }
     return false;
   };
 

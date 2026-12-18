@@ -1,9 +1,10 @@
 // RS Print's preparation worker: orientation and hollowing run here so the page stays responsive on a phone.
-// Messages: {id, type: "orient" | "hollow" | "anycubic" | "strength" | "optimize", positions: Float32Array, opts}
+// Messages: {id, type: "orient" | "hollow" | "anycubic" | "sl1" | "strength" | "optimize", positions: Float32Array, opts}
 //   → {id, progress, preview?} while working, then {id, ok, result} | {id, ok: false, error}. See CONTRACTS.md.
 import { bestOrientations } from "./orient.js";
 import { hollow } from "./hollow.js";
 import { sl1ToAnycubic, ANYCUBIC_PRINTERS } from "./anycubic.js";
+import { repairSl1 } from "./redraw.js";
 import { solveStrength } from "./fea.js";
 import { optimizeShape, optimizeOptions } from "./topo.js";
 
@@ -27,7 +28,11 @@ self.onmessage = async (e) => {
     } else if (type === "anycubic") {
       // the resin slice (.sl1) → an Anycubic Photon file, off the page's thread (a thousand 10-megapixel masks)
       const printer = ANYCUBIC_PRINTERS.find((p) => p.id === opts.printer);
-      const out = sl1ToAnycubic(positions, printer, { name: opts.name, onProgress: (done, total) => self.postMessage({ id, progress: done / total }) });
+      const out = sl1ToAnycubic(positions, printer, { name: opts.name, display: opts.display, onProgress: (done, total) => self.postMessage({ id, progress: done / total }) });
+      self.postMessage({ id, ok: true, result: out }, [out.bytes.buffer]);
+    } else if (type === "sl1") {
+      // printers that read .sl1 themselves: the same file with wrongly drawn layers put right
+      const out = repairSl1(positions, opts.display, { onProgress: (done, total) => self.postMessage({ id, progress: done / total }) });
       self.postMessage({ id, ok: true, result: out }, [out.bytes.buffer]);
     } else if (type === "strength") {
       // "Will it hold?": linear static FEA on a voxel grid (fea.js)
