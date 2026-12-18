@@ -15,6 +15,8 @@ app) with its **Print** button.
    engine compiled to WebAssembly): organic tree supports for filament, PrusaSlicer's support tree and pad for resin,
    a layer preview with **▶ Watch it build**, and export — G-code, `.sl1`, or an **Anycubic Photon file**
    (`src/lib/anycubic.js`: `.pm3n` checked byte-for-byte against real Chitubox files from a Photon Mono 2).
+   three-slicer draws a few resin layers with the wrong outline (issue #1); every resin file has them put right on the
+   way out (`src/lib/redraw.js`). The on-screen layer preview still shows the slicer's own layers.
 
 ## Build
 

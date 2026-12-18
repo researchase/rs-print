@@ -80,6 +80,17 @@ be at the printer's resolution (the app sets the slicer's display pixels to the 
 PNGs without a DOM (fflate inflate + a small PNG decoder for 8-bit greyscale). Round-trip test: write → parse → same
 layers. If any machine id/field is uncertain, say so in the report rather than guess.
 
+## 3b. `redraw.js` — wrong resin layers put right
+three-slicer returns a wrong outline for some layers of closed meshes (issue #1; 0.3.5 and 0.5.0). Its `.sl1` carries the
+shapes it sliced (`Metadata/threeslicer_scene.bin`), so each layer is drawn again from the triangles and compared.
+```js
+export function repairSl1(sl1Bytes, settings /* display_* keys */, { onProgress }?) → { bytes, redrawn: [layer…] }
+export function layerChecker({ files, count, width, height, layerHeight, settings, layer }) → { fix(i, mask), redrawn } | null
+```
+`sl1ToAnycubic` uses it too and returns `redrawn` (`redraw: false` turns it off). Only a layer that differs away from its
+edges is replaced. It leaves a layer alone when the mesh is open there, and the whole file alone when there are no shapes
+in it or they do not line up with the slice. The worker job is `"sl1"` for printers that read `.sl1` themselves.
+
 ## 4. `topo.js` — "Make it lighter" (shape / topology optimisation)
 Runs after the "Will it hold?" picks (fea.js `solveStrength`): same `material`, `fixed`, `loads`.
 ```js

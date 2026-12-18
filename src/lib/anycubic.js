@@ -17,6 +17,7 @@
 // slicerSettings(printer) (landscape, the printer's pixel grid, mirrored the way Anycubic's LCD needs).
 import { unzipSync } from "fflate";
 import { decodePng, encodeGrayPng } from "./png.js";
+import { layerChecker } from "./redraw.js";
 
 export { decodePng, encodeGrayPng };
 
@@ -514,7 +515,7 @@ export function readSl1(sl1Bytes) {
     if (img.width !== width || img.height !== height) throw new Error(`Layer ${names[i]} has a different size`);
     return img.gray;
   };
-  return { config, prusa, names, width, height, layer };
+  return { config, prusa, names, width, height, layer, files };
 }
 
 /**
@@ -564,7 +565,9 @@ const num = (v, d) => { const x = parseFloat(v); return Number.isFinite(x) ? x :
  * opts: { name, exposure, bottomExposure, bottomLayers, transitionLayers, lightOff, lift…, retract…, orientation:
  *   "auto" | "landscape" | "portrait", resample: true, sourceDisplay: { w, h } mm of the slice's screen if it was not
  *   this printer's, keepGrey: false } — anything not given comes from config.ini, then the printer.
- * Returns { bytes, filename, warnings }.
+ *   display: the display_* settings it was sliced with (default: this printer's), redraw: false to keep the slicer's
+ *   layers exactly as they are.
+ * Returns { bytes, filename, warnings, redrawn } — redrawn: the layers the slicer had drawn wrongly (redraw.js).
  */
 export function sl1ToAnycubic(sl1Bytes, printer, opts = {}) {
   const p = typeof printer === "string" ? printerById(printer) : printer;
@@ -598,9 +601,12 @@ export function sl1ToAnycubic(sl1Bytes, printer, opts = {}) {
   // keep to what is known to print unless asked: every pixel ≥ 128 is lit.
   if (!opts.keepGrey) steps.push((g) => { for (let i = 0; i < g.length; i++) g[i] = g[i] >= 128 ? 255 : 0; return g; });
   // opts.onProgress(done, total): the app shows a progress bar while a thousand masks are decoded (RS Print)
-  const getLayer = (i) => { if (opts.onProgress && i % 10 === 0) opts.onProgress(i, sl1.names.length); return steps.reduce((g, f) => f(g), sl1.layer(i)); };
-
   const layerHeight = num(opts.layerHeight ?? c.layerHeight, 0.05);
+  const check = opts.redraw === false ? null : layerChecker({ files: sl1.files, count: sl1.names.length, width: sl1.width, height: sl1.height,
+    layerHeight: num(c.layerHeight, layerHeight), settings: opts.display ?? slicerSettings(p), layer: sl1.layer });
+  const source = (i) => { const g = sl1.layer(i); return check ? check.fix(i, g) : g; };
+  const getLayer = (i) => { if (opts.onProgress && i % 10 === 0) opts.onProgress(i, sl1.names.length); return steps.reduce((g, f) => f(g), source(i)); };
+
   const exposure = num(opts.exposure ?? c.expTime, p.defaults.exposure);
   const bottomExposure = num(opts.bottomExposure ?? c.expTimeFirst, p.defaults.bottomExposure);
   // SL1 has one first-layer exposure plus numFade layers fading to the normal time; Anycubic has a bottom-layer
@@ -621,7 +627,7 @@ export function sl1ToAnycubic(sl1Bytes, printer, opts = {}) {
   const bytes = writeAnycubic(p, layers, settings);
   if (clipped) warnings.push("Part of the print is outside this printer's screen and was cut off. Move or shrink the part and slice again.");
   const base = String(opts.name ?? c.jobDir ?? "print").replace(/[^\w\- ]+/g, "_").trim() || "print";
-  return { bytes, filename: `${base}.${p.ext}`, warnings };
+  return { bytes, filename: `${base}.${p.ext}`, warnings, redrawn: check ? check.redrawn : [] };
 }
 
 const pick = (o, keys) => { const r = {}; for (const k of keys) if (o[k] != null) r[k] = o[k]; return r; };
